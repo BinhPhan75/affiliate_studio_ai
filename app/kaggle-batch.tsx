@@ -1,0 +1,26 @@
+'use client';
+import {useState} from 'react';
+import {makeZip,ZipEntry} from './zip-store';
+type Scene={scene_id:string;duration:number;video_prompt:string};
+type Asset={id:string;project_id:string|null;scene_id:string;kind:string;approved:boolean;path:string};
+export function KaggleBatch({projectId,scenes,assets,busy,onWorking,download}:{projectId:string;scenes:Scene[];assets:Asset[];busy:boolean;onWorking:(v:boolean)=>void;download:(p:string)=>Promise<Blob>}){
+ const [selected,setSelected]=useState<Record<string,string>>({}),[excluded,setExcluded]=useState<Record<string,boolean>>({}),[notice,setNotice]=useState('');
+ const own=assets.filter(a=>a.project_id===projectId);
+ const images=(s:Scene)=>own.filter(a=>a.scene_id===s.scene_id&&a.kind==='image'&&a.approved);
+ const chosen=(s:Scene)=>images(s).find(a=>a.id===selected[s.scene_id])||images(s)[0];
+ const eligible=(s:Scene)=>!!chosen(s)&&/^[A-Za-z0-9_-]{1,60}$/.test(s.scene_id)&&!!s.video_prompt.trim();
+ const included=(s:Scene)=>eligible(s)&&!(excluded[s.scene_id]??own.some(a=>a.scene_id===s.scene_id&&a.kind==='video'));
+ async function pack(){if(busy)return;onWorking(true);setNotice('');try{
+ const entries:ZipEntry[]=[],enc=new TextEncoder(),jobs=[];let bytes=0;
+ for(const s of scenes.filter(included)){
+ const a=chosen(s)!;const data=new Uint8Array(await (await download(a.path)).arrayBuffer());bytes+=data.length;if(!data.length||bytes>150*1024*1024)throw Error('Ảnh rỗng hoặc vượt 150 MB.');
+ const name=s.scene_id+'_input'+(a.path.match(/\.(png|jpe?g|webp)$/i)?.[0]||'.png');
+ entries.push({name,data});jobs.push({scene_id:s.scene_id,image:name,prompt:s.video_prompt+' Preserve character identity. Stable lighting. No captions.',duration:s.duration,asset_id:a.id});
+ setNotice('Đã chuẩn bị '+jobs.length+' cảnh');
+ }
+ if(!jobs.length)throw Error('Chưa chọn cảnh hợp lệ.');
+ entries.push({name:'jobs.json',data:enc.encode(JSON.stringify({schema:1,project_id:projectId,preset:'LTX_STD_8S_VERTICAL',jobs},null,2))});
+ const u=URL.createObjectURL(makeZip(entries)),a=document.createElement('a');a.href=u;a.download='Kaggle_batch.zip';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),30000);setNotice('Đã chuẩn bị '+jobs.length+' cảnh. Chạy cầu nối Kaggle trên máy Windows để gửi lô.');
+ }catch(e){setNotice(String(e))}finally{onWorking(false)}}
+ return <div className="panel stack"><h3>Kaggle AI — LTX 8 giây</h3><p>704 × 1280 · 24 FPS · 193 frames · 8 steps. Tạo theo lô bằng Kaggle CLI trên máy cá nhân. Chưa kết nối trực tiếp từ trình duyệt.</p><a href="https://github.com/BinhPhan75/affiliate_studio_ai/tree/main/kaggle-worker" target="_blank" rel="noreferrer">Mã nguồn và hướng dẫn cầu nối Windows</a>{scenes.map(s=><div key={s.scene_id}><label><input type="checkbox" disabled={busy||!eligible(s)} checked={included(s)} onChange={e=>setExcluded(o=>({...o,[s.scene_id]:!e.target.checked}))}/> {s.scene_id} · {s.duration}s · {own.some(a=>a.scene_id===s.scene_id&&a.kind==='video')?'Đã có video':'Chưa có video'}</label>{images(s).length?<select disabled={busy} value={chosen(s)?.id} onChange={e=>setSelected(o=>({...o,[s.scene_id]:e.target.value}))}>{images(s).map(a=><option key={a.id} value={a.id}>{a.path.split('/').pop()}</option>)}</select>:<p>Thiếu ảnh cảnh đã duyệt</p>}</div>)}<button disabled={busy||!scenes.some(included)} onClick={()=>void pack()}>Xuất lô ảnh và prompt cho Kaggle</button>{notice&&<p role="status">{notice}</p>}</div>
+}
