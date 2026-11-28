@@ -1,15 +1,34 @@
-# Kaggle AI Worker V0.4.1
+# Kaggle AI Worker V0.4.2
 
-Pilot integration, not a persistent GPU server. Use only within Kaggle quota and applicable terms. Keep input datasets and kernels private; verify model and platform commercial-use permissions before publishing.
+Pilot batch integration, not a persistent GPU server. Use only within Kaggle quota and applicable terms. Keep inputs and kernels private; verify model and platform commercial-use permissions before publishing.
 
-1. Download bridge.py and worker.py from this directory into the same local folder, e.g. D:\AnimalAI\kaggle_bridge.
-2. In Animal Affiliate Studio Step 5, select scenes with approved images and export Kaggle_batch.zip. Do not use confidential images unless authorized to upload to Kaggle.
-3. From Windows CMD:
+## Setup (existing project)
+
+1. Open Supabase SQL Editor and run only supabase/kaggle_queue_v042.sql. Do not rerun the original schema.
+2. Deploy latest main on Vercel. Step 5 now shows a queue button and status.
+3. Download latest bridge.py, worker.py and queue_agent.py into the same local folder, e.g. D:\AnimalAI\kaggle_bridge. Use the Python environment where Kaggle CLI authentication already works.
+4. Install requests if absent:
+   D:\AV001_Local_AI_Test\.venv\Scripts\python.exe -m pip install requests
+5. In the web app, select one scene with an approved image and enqueue it.
+6. In CMD:
    cd /d D:\AnimalAI\kaggle_bridge
-   D:\AV001_Local_AI_Test\.venv\Scripts\python.exe bridge.py "%USERPROFILE%\Downloads\Kaggle_batch.zip"
-4. Inspect the prepared batch (dry run, no upload). To actually submit, repeat with --submit. Start with one scene.
-5. Bridge creates a uniquely named private dataset and kernel, waits for completion, downloads output to runs/<batch_id>/output. If status/polling fails, inspect Kaggle before submitting again. A new submission creates a new batch and consumes GPU quota.
-6. Check batch-report.json; upload successful MP4s to the correct project via Step 5 existing video importer. Do not approve until reviewed. Existing videos are not overwritten by the bridge.
-7. Delete obsolete private datasets/kernels through Kaggle UI when no longer needed.
+   D:\AV001_Local_AI_Test\.venv\Scripts\python.exe queue_agent.py
 
-Uses existing local Kaggle authentication; no tokens required in source code. Do not publish runs/ or credentials. Model cache /tmp is ephemeral. One GPU used, one model load per run. Browser export and final upload are manual in this version. No Supabase schema change. No tested live batch yet. If dependencies fail, capture logs; don't repeatedly submit. The old pulled notebook was not supplied; worker is based on the successful commands in the conversation.
+Enter Supabase Project URL and anon/publishable key (same project as Vercel), and your Animal Affiliate Studio email/password when prompted. Never use service_role or secret key. Password is not stored. Optional environment variables SUPABASE_URL and SUPABASE_ANON_KEY avoid entering project settings each time. This preview reads the queue only; no upload or GPU consumption.
+
+7. To claim and submit one queued batch:
+   D:\AV001_Local_AI_Test\.venv\Scripts\python.exe queue_agent.py --submit
+
+The agent uses normal user authentication, claims atomically via conditional status update, checks approved images and project ownership, prepares a private Kaggle dataset and script, runs one batch, downloads MP4s, imports results into studio-media and assets as unapproved. Existing video filenames get new revisions. One batch per invocation, not a background service. Keep CMD open while running. Refresh project assets in browser after completion. Do not enter credentials in source code.
+
+## Recovery
+
+Do not blindly retry failed/uncertain runs. Find the Kaggle ref in queue detail or the local runs directory. Inspect kernels status/output and local batch-report.json before closing a needs_review batch. If interrupted during execution, a running batch can remain locked; after confirming no active Kaggle job, an administrator can resolve it in the database. Partial results may have been imported; do not duplicate them. Private datasets/kernels remain on Kaggle until removed manually. Delete obsolete resources only after checking outputs.
+
+## Manual fallback V0.4.1
+
+Export Kaggle_batch.zip in Step 5. Run bridge.py "%USERPROFILE%\Downloads\Kaggle_batch.zip" for dry run; append --submit to launch. Results are under runs/<batch_id>/output and can be imported manually.
+
+## Limits
+
+One GPU used by worker; no 24/7 idle sessions or bypassing quotas. No service-role key. No new API generation fees, subject to free quota. This version has not been live-tested against the user's Supabase/Kaggle project or built on Vercel yet. No changes to existing tables. The old pulled notebook was not supplied; worker is based on the successful commands in the conversation.
