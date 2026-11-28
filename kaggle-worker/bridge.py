@@ -5,10 +5,12 @@ HERE=Path(__file__).resolve().parent
 p=argparse.ArgumentParser()
 p.add_argument("batch",type=Path)
 p.add_argument("--owner",default="binhphan75")
+p.add_argument("--batch-id",help="Stable batch UUID (queue mode)")
 p.add_argument("--submit",action="store_true",help="Actually upload and launch GPU job")
 a=p.parse_args()
 assert re.fullmatch(r"[a-zA-Z0-9_-]+",a.owner)
-batch_id=uuid.uuid4().hex[:12]
+batch_id=a.batch_id or uuid.uuid4().hex[:12]
+assert re.fullmatch(r"[a-f0-9]{12,32}",batch_id)
 slug="animal-video-"+batch_id
 base=HERE/"runs"/batch_id
 data=base/"dataset"; kernel=base/"kernel"; output=base/"output"
