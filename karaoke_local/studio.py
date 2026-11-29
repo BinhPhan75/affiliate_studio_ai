@@ -1,5 +1,6 @@
 """Local karaoke prototype. Python 3.11, FFmpeg with libass, Demucs, faster-whisper."""
-import json, shutil, subprocess, sys, threading, queue, uuid
+import json, shutil, subprocess, sys, threading, queue, uuid, re
+from urllib.parse import urlparse, parse_qs
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -43,14 +44,31 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     flush()
     path.write_text(header+"\n".join(rows)+"\n",encoding="utf-8-sig")
 
+def youtube_url(value):
+    u=urlparse(value.strip())
+    if u.scheme!="https" or u.username or u.password:
+        raise ValueError("Chỉ hỗ trợ link HTTPS YouTube.")
+    if u.hostname=="youtu.be":
+        vid=u.path.strip("/")
+    elif u.hostname in ("youtube.com","www.youtube.com","m.youtube.com","music.youtube.com"):
+        vid=parse_qs(u.query).get("v",[""])[0] if u.path=="/watch" else (u.path.split("/")[2] if re.fullmatch(r"/(?:shorts|live)/[^/]+/?",u.path) else "")
+    else:
+        vid=""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}",vid):
+        raise ValueError("Link video YouTube không hợp lệ.")
+    return "https://www.youtube.com/watch?v="+vid
+
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.5"); root.geometry("780x540")
-        self.source=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
+        self.root=root; root.title("Karaoke AI Studio — Local V0.5"); root.geometry("780x640")
+        self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.events=queue.Queue(); self.busy=False
         frame=ttk.Frame(root,padding=20); frame.pack(fill="both",expand=True)
         ttk.Label(frame,text="KARAOKE AI STUDIO",font=("Arial",22,"bold")).pack(anchor="w")
+        ttk.Label(frame,text="Link YouTube (ưu tiên nếu đã nhập)").pack(anchor="w",pady=(12,0))
+        ttk.Entry(frame,textvariable=self.youtube).pack(fill="x")
+        ttk.Label(frame,text="Chỉ tải khi chủ sở hữu và điều khoản nền tảng cho phép. Nếu không, dùng file được cấp phép.",wraplength=720).pack(anchor="w")
         for label,var,types in [("Nhạc nguồn",self.source,[("Media","*.mp3 *.wav *.m4a *.mp4 *.flac")]),("Hình nền (tùy chọn)",self.bg,[("Image","*.jpg *.jpeg *.png")])]:
             ttk.Label(frame,text=label).pack(anchor="w",pady=(12,0))
             row=ttk.Frame(frame); row.pack(fill="x")
@@ -82,14 +100,29 @@ class Studio:
         threading.Thread(target=worker,daemon=True).start()
     def analyze(self):
         source=Path(self.source.get())
-        if not self.rights.get() or not source.is_file():
+        link=self.youtube.get().strip()
+        if not self.rights.get() or (not link and not source.is_file()):
             messagebox.showerror("Kiểm tra","Chọn file nhạc và xác nhận quyền sử dụng."); return
+        try:
+            link=youtube_url(link) if link else ""
+        except ValueError as e:
+            messagebox.showerror("Link YouTube",str(e)); return
         self.project=ROOT/uuid.uuid4().hex; self.project.mkdir()
         project=self.project
         def work():
             if not shutil.which("ffmpeg"): raise RuntimeError("Chưa cài FFmpeg hoặc chưa thêm PATH.")
+            actual=source
+            if link:
+                self.events.put(("status","Đang lấy âm thanh YouTube được phép sử dụng..."))
+                from yt_dlp import YoutubeDL
+                opts={"format":"bestaudio/best","noplaylist":True,"outtmpl":str(project/"download.%(ext)s"),"postprocessors":[{"key":"FFmpegExtractAudio","preferredcodec":"wav"}],"writeinfojson":False}
+                with YoutubeDL(opts) as ydl:
+                    info=ydl.extract_info(link,download=True)
+                actual=project/"download.wav"
+                if not actual.is_file(): raise RuntimeError("Không lấy được âm thanh. Dùng file nguồn được cấp phép.")
+                (project/"source.json").write_text(json.dumps({"url":link,"title":info.get("title"),"channel":info.get("channel"),"id":info.get("id")},ensure_ascii=False,indent=2),encoding="utf-8")
             self.events.put(("status","Đang tách beat bằng Demucs (CPU)..."))
-            run(["ffmpeg","-y","-i",source,"-vn","-ar","44100","-ac","2",project/"source.wav"])
+            run(["ffmpeg","-y","-i",actual,"-vn","-ar","44100","-ac","2",project/"source.wav"])
             run([sys.executable,"-m","demucs","-n","htdemucs","--two-stems","vocals","-d","cpu","-o",project,project/"source.wav"])
             stems=project/"htdemucs"/"source"
             shutil.copyfile(stems/"no_vocals.wav",project/"beat.wav")
