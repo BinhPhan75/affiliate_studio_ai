@@ -8,3 +8,6 @@ Windows, Python 3.11 64-bit, FFmpeg with libass and libx264 on PATH. Run setup.b
 4. Choose 16:9 or 9:16 and render MP4. Outputs are in %USERPROFILE%\KaraokeStudio\projects\<id>.
 
 Prototype limitations: CPU only, one active project per app session, no project reopening or built-in lyric editor, no tone adjustment, no audio preview, no automatic publishing. Recognition of sung Vietnamese and word timing are not guaranteed. No actual Windows end-to-end test performed. Keep the main branch and existing Supabase data unchanged. Only process content you have permission to use; separation does not clear music or lyric rights.
+
+## YouTube source
+Paste a single HTTPS YouTube video, Shorts or youtu.be link into the YouTube field. It takes priority over a local file. Confirm that both the rights holder and platform terms permit downloading and processing. yt-dlp downloads the permitted audio and FFmpeg converts it to WAV; source.json records video URL, title and channel. No playlist, authentication or restriction bypass is implemented. If downloading fails or is not permitted, clear the URL and select an authorized local file. Run setup.bat again after updating. YouTube extraction is not yet tested end-to-end and can break when the service changes.
