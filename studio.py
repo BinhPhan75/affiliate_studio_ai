@@ -131,7 +131,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.9.1"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.9.2"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -150,7 +150,7 @@ class Studio:
         ttk.Checkbutton(frame,text="Tôi có quyền xử lý nhạc, lời và hình nền",variable=self.rights).pack(anchor="w",pady=10)
         ttk.Checkbutton(frame,text="Video dọc 9:16 (bỏ chọn: 16:9)",variable=self.vertical).pack(anchor="w")
         self.buttons=[]
-        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Mở lại dự án đã xử lý",self.reopen),("Đổi tên dự án hiện tại",self.rename_project),("2. Nhập / chỉnh lời chuẩn và đồng bộ",self.lyrics_editor),("Mở thư mục dự án",self.open_folder),("Chỉnh thời gian từng chữ / toàn bài",self.timing_editor),("3. Render karaoke MP4",self.render)]:
+        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Mở lại dự án đã xử lý",self.reopen),("Đổi tên dự án hiện tại",self.rename_project),("2. Nhập / chỉnh lời chuẩn và đồng bộ",self.lyrics_editor),("Mở thư mục dự án",self.open_folder),("Chỉnh thời gian từng chữ / toàn bài",self.timing_editor),("3. Tạo bản kiểm tra có giọng ca sĩ",lambda:self.render(preview=True)),("Mở video kiểm tra",self.open_preview),("4. Duyệt nhịp và xuất karaoke MP4",self.render)]:
             b=ttk.Button(frame,text=title,command=fn); b.pack(fill="x",pady=5); self.buttons.append(b)
         ttk.Label(frame,textvariable=self.status,wraplength=720).pack(anchor="w",pady=12)
         self.progress=ttk.Progressbar(frame,mode="determinate",maximum=100)
@@ -529,10 +529,39 @@ class Studio:
     def open_folder(self):
         import os
         os.startfile(str(self.project or ROOT))
-    def render(self):
+    def preview_signature(self,p,vertical,bg):
+        import hashlib
+        lyric=p/"words.reference.json" if (p/"words.reference.json").is_file() else p/"words.json"
+        h=hashlib.sha256(lyric.read_bytes())
+        h.update(Path(__file__).read_bytes())
+        h.update(str(vertical).encode())
+        for file in [p/"source.wav",p/"beat.wav"]+([Path(bg).resolve()] if bg else []):
+            st=file.stat()
+            h.update(str((str(file),st.st_size,st.st_mtime_ns)).encode("utf-8"))
+        return h.hexdigest()
+    def open_preview(self):
+        p=self.project
+        if not p: return messagebox.showinfo("Kiểm tra","Mở dự án trước.")
+        file=p/("preview_original_vertical.mp4" if self.vertical.get() else "preview_original.mp4")
+        if not file.is_file(): return messagebox.showinfo("Kiểm tra","Tạo bản kiểm tra trước.")
+        os.startfile(str(file))
+    def render(self,preview=False):
         p=self.project; vertical=self.vertical.get(); bg=self.bg.get()
         if not p or not (p/"words.json").is_file() or not (p/"beat.wav").is_file() or not self.rights.get():
             messagebox.showerror("Kiểm tra","Cần xử lý bài hát và xác nhận quyền trước khi render."); return
+        if not (p/"source.wav").is_file():
+            return messagebox.showerror("Kiểm tra","Thiếu source.wav (nhạc gốc).")
+        preview_file=p/("preview_original_vertical.mp4" if vertical else "preview_original.mp4")
+        marker=p/("preview_vertical.json" if vertical else "preview.json")
+        try:
+            signature=self.preview_signature(p,vertical,bg)
+        except OSError as e: return messagebox.showerror("Kiểm tra",str(e))
+        if not preview:
+            try: valid=preview_file.is_file() and json.loads(marker.read_text(encoding="utf-8"))["signature"]==signature
+            except (OSError,ValueError,KeyError): valid=False
+            if not valid:
+                return messagebox.showinfo("Kiểm tra","Hãy tạo lại bản kiểm tra có giọng ca sĩ trước khi xuất. Lời hoặc cấu hình đã thay đổi.")
+            if not messagebox.askyesno("Duyệt karaoke","Bạn đã nghe bản kiểm tra và xác nhận đầy đủ lời, chữ đổi màu đúng giọng hát?"): return
         def work():
             lyric_path=p/"words.reference.json" if (p/"words.reference.json").is_file() else p/"words.json"
             self.emit("Nguồn lời render: "+lyric_path.name)
@@ -547,8 +576,22 @@ class Studio:
             args=["ffmpeg","-y","-nostats","-progress","pipe:1"]
             if bg: args+=["-loop","1","-framerate","30","-i",str(Path(bg).resolve())]
             else: args+=["-f","lavfi","-i",f"color=c=0x172338:s={w}x{h}:r=30"]
-            args+=["-i","beat.wav","-vf",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,ass=lyrics.ass","-map","0:v","-map","1:a","-c:v","libx264","-preset","fast","-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-shortest","-movflags","+faststart", "karaoke_vertical.mp4" if vertical else "karaoke.mp4"]
-            self.stage("Render video karaoke"); self.command(args,cwd=p,mode="render",total=duration(p/"beat.wav"))
+            audio="source.wav" if preview else "beat.wav"
+            output=preview_file.name if preview else ("karaoke_vertical.mp4" if vertical else "karaoke.mp4")
+            temp=p/("render_"+uuid.uuid4().hex+".mp4")
+            args+=["-i",audio,"-vf",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,ass=lyrics.ass","-map","0:v","-map","1:a","-c:v","libx264","-preset","fast","-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-t",str(total),"-shortest","-movflags","+faststart",temp.name]
+            self.stage("Render bản kiểm tra có giọng ca sĩ" if preview else "Xuất karaoke chính thức")
+            try:
+                self.command(args,cwd=p,mode="render",total=total)
+                if self.preview_signature(p,vertical,bg)!=signature:
+                    raise RuntimeError("Dữ liệu thay đổi trong khi render. Hãy tạo lại bản kiểm tra.")
+                os.replace(temp,p/output)
+                if preview:
+                    marker.write_text(json.dumps({"signature":signature},ensure_ascii=False),encoding="utf-8")
+                    self.emit("Bản kiểm tra đã tạo: "+output+". Nhấn Mở video kiểm tra để nghe.")
+                else: self.emit("Video karaoke chính thức: "+output)
+            finally:
+                temp.unlink(missing_ok=True)
         self.task(work)
 if __name__=="__main__":
     root=tk.Tk(); studio=Studio(root)
