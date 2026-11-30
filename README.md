@@ -14,3 +14,6 @@ Paste a single HTTPS YouTube video, Shorts or youtu.be link into the YouTube fie
 
 ## V0.6 graphical progress
 After setup, double-click KaraokeStudio.vbs to launch without CMD. The UI displays stage progress (where measurable), elapsed time and logs. Full logs are stored in each project as processing.log. Keep the app open while processing. Windows end-to-end testing is pending.
+
+## V0.7 reference lyrics
+Open a completed project, confirm rights, click Nhập / chỉnh lời chuẩn và đồng bộ. Paste UTF-8 lyrics or import TXT, LRC, SRT or word JSON. TXT uses sequence matching against existing Whisper timestamps and interpolates unmatched words (minimum 25% match); this is not acoustic forced alignment. LRC/SRT distribute word times evenly within cue intervals. Review timing, particularly repeats and long notes. Original words.json is retained; words.reference.json is preferred when rendering. No new dependencies. Windows testing pending.
