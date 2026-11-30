@@ -1,5 +1,5 @@
 """Local karaoke prototype. Python 3.11, FFmpeg with libass, Demucs, faster-whisper."""
-import json, shutil, subprocess, sys, threading, queue, uuid, re, os, wave, traceback, time
+import json, shutil, subprocess, sys, threading, queue, uuid, re, os, wave, traceback, time, math
 from urllib.parse import urlparse, parse_qs
 from pathlib import Path
 import tkinter as tk
@@ -38,6 +38,23 @@ def ass_time(t):
     return f"{n//360000}:{n//6000%60:02}:{n//100%60:02}.{n%100:02}"
 def clean(s):
     return str(s).replace("{","(").replace("}",")").replace(chr(92),"/").replace("\n"," ")
+def normalize_words(words, total):
+    if not isinstance(words,list) or not words: raise ValueError("Lời bài hát trống hoặc sai cấu trúc.")
+    limit=int(total*100)
+    if limit<len(words): raise ValueError("Quá nhiều từ so với thời lượng nhạc.")
+    result=[]; previous=0; changed=0
+    for i,item in enumerate(words):
+        a,b=float(item["start"]),float(item["end"])
+        if not math.isfinite(a) or not math.isfinite(b): raise ValueError(f"Timestamp không hữu hạn tại từ {i+1}.")
+        # Preserve lyric order; reserve at least one centisecond for each remaining word.
+        upper=limit-(len(words)-i)
+        start=min(upper,max(previous,round(a*100),0))
+        end=min(upper+1,max(start+1,round(b*100)))
+        if abs(start/100-a)>0.005001 or abs(end/100-b)>0.005001: changed+=1
+        result.append(dict(item,start=start/100,end=end/100))
+        previous=end
+    return result,changed
+
 def make_ass(words, path, vertical):
     w,h = (1080,1920) if vertical else (1920,1080)
     header = f"""[Script Info]
@@ -84,7 +101,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.6"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.6.1"); root.geometry("900x810"); root.minsize(760,650)
         self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -101,7 +118,7 @@ class Studio:
         ttk.Checkbutton(frame,text="Tôi có quyền xử lý nhạc, lời và hình nền",variable=self.rights).pack(anchor="w",pady=10)
         ttk.Checkbutton(frame,text="Video dọc 9:16 (bỏ chọn: 16:9)",variable=self.vertical).pack(anchor="w")
         self.buttons=[]
-        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("2. Mở thư mục dự án / sửa words.json",self.open_folder),("3. Render karaoke MP4",self.render)]:
+        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Mở lại dự án đã xử lý",self.reopen),("2. Mở thư mục dự án / sửa words.json",self.open_folder),("3. Render karaoke MP4",self.render)]:
             b=ttk.Button(frame,text=title,command=fn); b.pack(fill="x",pady=5); self.buttons.append(b)
         ttk.Label(frame,textvariable=self.status,wraplength=720).pack(anchor="w",pady=12)
         self.progress=ttk.Progressbar(frame,mode="determinate",maximum=100)
@@ -229,6 +246,24 @@ class Studio:
             if not words: raise RuntimeError("Không nhận diện được lời; cần nhập words.json thủ công.")
             (project/"words.json").write_text(json.dumps(words,ensure_ascii=False,indent=2),encoding="utf-8")
         self.task(work)
+    def reopen(self):
+        if self.busy: return
+        selected=filedialog.askdirectory(initialdir=str(ROOT),title="Chọn thư mục dự án chứa beat.wav và words.json")
+        if not selected: return
+        p=Path(selected)
+        if not (p/"beat.wav").is_file() or not (p/"words.json").is_file():
+            messagebox.showerror("Dự án","Thư mục phải chứa beat.wav và words.json."); return
+        self.project=p
+        self.youtube.set(""); self.source.set(""); self.bg.set(""); self.rights.set(False)
+        try:
+            meta=json.loads((p/"source.json").read_text(encoding="utf-8"))
+            self.youtube.set(meta.get("url") or "")
+        except (OSError,ValueError,AttributeError): pass
+        self.status.set("Đã mở dự án: "+str(p))
+        self.progress.stop(); self.progress.configure(mode="determinate",value=0)
+        self.progress_text.set("Sẵn sàng render — xác nhận quyền sử dụng trước.")
+        self.elapsed.set("")
+        self.log.configure(state="normal"); self.log.delete("1.0","end"); self.log.configure(state="disabled")
     def open_folder(self):
         import os
         os.startfile(str(self.project or ROOT))
@@ -238,12 +273,11 @@ class Studio:
             messagebox.showerror("Kiểm tra","Cần xử lý bài hát và xác nhận quyền trước khi render."); return
         def work():
             words=json.loads((p/"words.json").read_text(encoding="utf-8-sig"))
-            previous=-1
-            for item in words:
-                a,b=float(item["start"]),float(item["end"])
-                if not 0<=a<b or a<previous: raise ValueError("Timestamp không hợp lệ hoặc sai thứ tự.")
-                previous=a
-            if not words: raise ValueError("Lời bài hát trống.")
+            self.stage("Kiểm tra và chuẩn hóa timestamp")
+            total=duration(p/"beat.wav")
+            words,changed=normalize_words(words,total)
+            (p/"words.normalized.json").write_text(json.dumps(words,ensure_ascii=False,indent=2),encoding="utf-8")
+            self.emit(f"Đã chuẩn hóa {changed}/{len(words)} từ; giữ nguyên words.json gốc.")
             make_ass(words,p/"lyrics.ass",vertical)
             w,h=(1080,1920) if vertical else (1920,1080)
             args=["ffmpeg","-y","-nostats","-progress","pipe:1"]
