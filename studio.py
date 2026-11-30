@@ -117,7 +117,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.7.1"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.8"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -328,8 +328,10 @@ class Studio:
             messagebox.showerror("Lời bài hát","Xác nhận quyền sử dụng trước."); return
         win=tk.Toplevel(self.root); win.title("Lời bài hát chuẩn"); win.geometry("800x640"); win.transient(self.root); win.grab_set()
         kind=tk.StringVar(value="txt")
-        ttk.Label(win,text="Dán lời chuẩn đúng bản thu, gồm cả các đoạn lặp. TXT căn theo kết quả AI; LRC/SRT dùng mốc câu có sẵn.",wraplength=740).pack(padx=12,pady=10,anchor="w")
+        method=tk.StringVar(value="MMS — thử nghiệm phi thương mại")
+        ttk.Label(win,text="Dán lời chuẩn đúng bản thu, gồm cả các đoạn lặp. TXT: chọn MMS căn trực tiếp vocal hoặc đối chiếu Whisper. LRC/SRT dùng mốc câu có sẵn.",wraplength=740).pack(padx=12,pady=10,anchor="w")
         ttk.Combobox(win,textvariable=kind,values=["txt","lrc","srt","json"],state="readonly").pack(anchor="w",padx=12)
+        ttk.Combobox(win,textvariable=method,values=["MMS — thử nghiệm phi thương mại","Whisper — đối chiếu cũ"],state="readonly").pack(anchor="w",padx=12,pady=5)
         editor=tk.Text(win,wrap="word",undo=True); editor.pack(fill="both",expand=True,padx=12,pady=8)
         saved=p/"reference_lyrics.json"
         if saved.is_file():
@@ -349,11 +351,23 @@ class Studio:
             text=editor.get("1.0","end-1c").strip(); fmt=kind.get()
             if not text: messagebox.showerror("Lời bài hát","Nhập lời trước.",parent=win); return
             if len(text)>200000: messagebox.showerror("Lời bài hát","File lời quá lớn.",parent=win); return
+            acoustic=fmt=="txt" and method.get().startswith("MMS")
+            if acoustic and not messagebox.askyesno("MMS thử nghiệm","Mô hình MMS chỉ dùng đánh giá phi thương mại cho đến khi xác minh giấy phép. Tiếp tục thử nghiệm?",parent=win): return
+            try:
+                saved.write_text(json.dumps({"kind":fmt,"text":text},ensure_ascii=False,indent=2),encoding="utf-8")
+            except OSError as e:
+                messagebox.showerror("Lưu lời",str(e),parent=win); return
             win.destroy()
             def work():
                 self.stage("Căn chỉnh lời chuẩn")
                 total=duration(p/"beat.wav")
-                if fmt=="txt":
+                if acoustic:
+                    vocal=p/"htdemucs"/"source"/"vocals.wav"
+                    if not vocal.is_file(): raise FileNotFoundError("Thiếu vocals.wav trong htdemucs/source.")
+                    self.stage("MMS — căn chỉnh trực tiếp âm thanh")
+                    from acoustic_align import acoustic_align
+                    words=acoustic_align(text,vocal,self.percent,self.emit)
+                elif fmt=="txt":
                     raw=json.loads((p/"words.json").read_text(encoding="utf-8-sig"))
                     words,ratio=align_text(text,raw,total)
                     self.emit(f"Khớp từ với AI: {ratio:.1%}. Từ không khớp được nội suy; cần kiểm tra nhịp.")
