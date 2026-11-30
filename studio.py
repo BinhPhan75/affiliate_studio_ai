@@ -131,7 +131,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.9"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.9.1"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -191,6 +191,24 @@ class Studio:
                 except ValueError: pass
             self.emit(msg)
         run(args,cwd=cwd,on_line=line)
+    def isolated_ai(self,method,audio,project):
+        output=project/("ai_worker_"+uuid.uuid4().hex+".json")
+        python=Path(sys.executable).with_name("python.exe")
+        script=Path(__file__).resolve().parent/"ai_worker.py"
+        def line(msg):
+            if msg.startswith("STUDIO_PROGRESS="):
+                try: self.percent(float(msg.split("=",1)[1]))
+                except ValueError: pass
+            else: self.emit(msg)
+        try:
+            run([python,"-X","faulthandler","-u",script,method,audio,project/"reference_lyrics.worker.txt",output],on_line=line)
+            return json.loads(output.read_text(encoding="utf-8"))
+        except subprocess.CalledProcessError as e:
+            code=e.returncode & 0xffffffff
+            raise RuntimeError(f"Tiến trình AI dừng (mã {e.returncode}, 0x{code:08X}). Xem processing.log; giao diện và kết quả cũ vẫn được giữ.") from e
+        finally:
+            output.unlink(missing_ok=True)
+            Path(str(output)+".tmp").unlink(missing_ok=True)
     def download_hook(self,d):
         if d.get("status")=="downloading":
             total=d.get("total_bytes") or d.get("total_bytes_estimate")
@@ -376,22 +394,20 @@ class Studio:
             def work():
                 self.stage("Căn chỉnh lời chuẩn")
                 total=duration(p/"beat.wav")
+                (p/"reference_lyrics.worker.txt").write_text(text,encoding="utf-8")
                 if acoustic:
                     vocal=p/"htdemucs"/"source"/"vocals.wav"
                     if not vocal.is_file(): raise FileNotFoundError("Thiếu vocals.wav trong htdemucs/source.")
                     if selected_method.startswith("CTC"):
                         self.stage("CTC nhạc Việt — căn chỉnh âm thanh")
-                        from viet_lyrics import align_vietnamese
-                        words=align_vietnamese(text,p/"source.wav",self.percent,self.emit)
+                        words=self.isolated_ai("ctc",p/"source.wav",p)
                     else:
                         self.stage("MMS — căn chỉnh trực tiếp âm thanh")
-                        from acoustic_align import acoustic_align
-                        words=acoustic_align(text,vocal,self.percent,self.emit)
+                        words=self.isolated_ai("mms",vocal,p)
                 elif fmt=="txt":
                     if selected_method.startswith("VietLyrics"):
                         self.stage("VietLyrics — nhận diện giọng hát")
-                        from viet_lyrics import transcribe_viet
-                        raw=transcribe_viet(p/"source.wav")
+                        raw=self.isolated_ai("viet",p/"source.wav",p)
                         (p/"words.vietlyrics.json").write_text(json.dumps(raw,ensure_ascii=False,indent=2),encoding="utf-8")
                     else:
                         raw=json.loads((p/"words.json").read_text(encoding="utf-8-sig"))
