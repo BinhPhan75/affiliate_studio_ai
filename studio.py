@@ -5,7 +5,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-ROOT = Path.home() / "KaraokeStudio" / "projects"
+ROOT = Path(__file__).resolve().parent / "projects"
 ROOT.mkdir(parents=True, exist_ok=True)
 def run(args, cwd=None):
     subprocess.run([str(a) for a in args], cwd=cwd, check=True)
