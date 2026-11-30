@@ -9,6 +9,9 @@ ROOT = Path.home() / "KaraokeStudio" / "projects"
 ROOT.mkdir(parents=True, exist_ok=True)
 def run(args, cwd=None):
     subprocess.run([str(a) for a in args], cwd=cwd, check=True)
+def has_video(path):
+    result = subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=codec_type","-of","csv=p=0",str(path)],capture_output=True,text=True,check=True)
+    return "video" in result.stdout.splitlines()
 def ass_time(t):
     n = max(0, round(float(t)*100))
     return f"{n//360000}:{n//6000%60:02}:{n//100%60:02}.{n%100:02}"
@@ -60,8 +63,8 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.5"); root.geometry("780x640")
-        self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
+        self.root=root; root.title("Karaoke AI Studio — Local V0.5"); root.geometry("780x760")
+        self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.mode=tk.StringVar(value="image"); self.video=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.events=queue.Queue(); self.busy=False
         frame=ttk.Frame(root,padding=20); frame.pack(fill="both",expand=True)
@@ -74,6 +77,15 @@ class Studio:
             row=ttk.Frame(frame); row.pack(fill="x")
             ttk.Entry(row,textvariable=var).pack(side="left",fill="x",expand=True)
             ttk.Button(row,text="Chọn",command=lambda v=var,t=types:v.set(filedialog.askopenfilename(filetypes=t) or v.get())).pack(side="right")
+        ttk.Label(frame,text="Chế độ nền karaoke").pack(anchor="w",pady=(12,0))
+        for title,value in [("Ảnh nền / nền trơn","image"),("Import video có sẵn","video"),("Dùng lại video gốc","original")]:
+            ttk.Radiobutton(frame,text=title,value=value,variable=self.mode).pack(anchor="w")
+        row=ttk.Frame(frame); row.pack(fill="x")
+        ttk.Entry(row,textvariable=self.video).pack(side="left",fill="x",expand=True)
+        def choose_video():
+            f=filedialog.askopenfilename(filetypes=[("Video","*.mp4 *.mov *.mkv *.avi *.webm")])
+            if f: self.video.set(f); self.mode.set("video")
+        ttk.Button(row,text="Import video nền",command=choose_video).pack(side="right")
         ttk.Checkbutton(frame,text="Tôi có quyền xử lý nhạc, lời và hình nền",variable=self.rights).pack(anchor="w",pady=10)
         ttk.Checkbutton(frame,text="Video dọc 9:16 (bỏ chọn: 16:9)",variable=self.vertical).pack(anchor="w")
         self.buttons=[]
@@ -113,14 +125,17 @@ class Studio:
             if not shutil.which("ffmpeg"): raise RuntimeError("Chưa cài FFmpeg hoặc chưa thêm PATH.")
             actual=source
             if link:
-                self.events.put(("status","Đang lấy âm thanh YouTube được phép sử dụng..."))
+                self.events.put(("status","Đang lấy video và âm thanh YouTube được phép sử dụng..."))
                 from yt_dlp import YoutubeDL
-                opts={"format":"bestaudio/best","noplaylist":True,"outtmpl":str(project/"download.%(ext)s"),"postprocessors":[{"key":"FFmpegExtractAudio","preferredcodec":"wav"}],"writeinfojson":False}
+                opts={"format":"bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best","merge_output_format":"mp4","noplaylist":True,"outtmpl":str(project/"download.%(ext)s"),"writeinfojson":False}
                 with YoutubeDL(opts) as ydl:
                     info=ydl.extract_info(link,download=True)
-                actual=project/"download.wav"
-                if not actual.is_file(): raise RuntimeError("Không lấy được âm thanh. Dùng file nguồn được cấp phép.")
+                candidates=[x for x in project.glob("download.*") if x.suffix.lower() in (".mp4",".mkv",".webm",".mov",".m4a",".wav")]
+                if len(candidates)!=1: raise RuntimeError("Không xác định được file nguồn đã tải.")
+                actual=candidates[0]
                 (project/"source.json").write_text(json.dumps({"url":link,"title":info.get("title"),"channel":info.get("channel"),"id":info.get("id")},ensure_ascii=False,indent=2),encoding="utf-8")
+            if has_video(actual):
+                run(["ffmpeg","-y","-i",actual,"-map","0:v:0","-an","-c:v","copy",project/"source_video.mkv"])
             self.events.put(("status","Đang tách beat bằng Demucs (CPU)..."))
             run(["ffmpeg","-y","-i",actual,"-vn","-ar","44100","-ac","2",project/"source.wav"])
             run([sys.executable,"-m","demucs","-n","htdemucs","--two-stems","vocals","-d","cpu","-o",project,project/"source.wav"])
@@ -138,9 +153,13 @@ class Studio:
         import os
         os.startfile(str(self.project or ROOT))
     def render(self):
-        p=self.project; vertical=self.vertical.get(); bg=self.bg.get()
+        p=self.project; vertical=self.vertical.get(); bg=self.bg.get(); mode=self.mode.get(); video=self.video.get()
         if not p or not (p/"words.json").is_file() or not (p/"beat.wav").is_file() or not self.rights.get():
             messagebox.showerror("Kiểm tra","Cần xử lý bài hát và xác nhận quyền trước khi render."); return
+        if mode=="original" and not (p/"source_video.mkv").is_file():
+            messagebox.showerror("Kiểm tra","Nguồn hiện tại không có video gốc. Hãy nhập nguồn video hoặc chọn video nền riêng."); return
+        if mode=="video" and not Path(video).is_file():
+            messagebox.showerror("Kiểm tra","Hãy chọn file video nền."); return
         def work():
             words=json.loads((p/"words.json").read_text(encoding="utf-8-sig"))
             previous=-1
@@ -152,9 +171,14 @@ class Studio:
             make_ass(words,p/"lyrics.ass",vertical)
             w,h=(1080,1920) if vertical else (1920,1080)
             args=["ffmpeg","-y"]
-            if bg: args+=["-loop","1","-framerate","30","-i",str(Path(bg).resolve())]
+            if mode in ("video","original"):
+                visual=p/"source_video.mkv" if mode=="original" else Path(video).resolve()
+                if not has_video(visual): raise ValueError("File nền không có luồng video.")
+                if mode=="video": args+=["-stream_loop","-1"]
+                args+=["-i",str(visual)]
+            elif bg: args+=["-loop","1","-framerate","30","-i",str(Path(bg).resolve())]
             else: args+=["-f","lavfi","-i",f"color=c=0x172338:s={w}x{h}:r=30"]
-            args+=["-i","beat.wav","-vf",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,ass=lyrics.ass","-map","0:v","-map","1:a","-c:v","libx264","-preset","fast","-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-shortest","-movflags","+faststart", "karaoke_vertical.mp4" if vertical else "karaoke.mp4"]
+            args+=["-i","beat.wav","-vf",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps=30,tpad=stop_mode=clone:stop_duration=1,ass=lyrics.ass","-map","0:v","-map","1:a","-c:v","libx264","-preset","fast","-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-shortest","-movflags","+faststart", f"karaoke_{mode}_{'vertical' if vertical else 'horizontal'}.mp4"]
             self.events.put(("status","Đang render video...")); run(args,cwd=p)
         self.task(work)
 if __name__=="__main__":
