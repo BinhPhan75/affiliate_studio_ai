@@ -131,7 +131,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.8.1"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.9"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -342,10 +342,10 @@ class Studio:
             messagebox.showerror("Lời bài hát","Xác nhận quyền sử dụng trước."); return
         win=tk.Toplevel(self.root); win.title("Lời bài hát chuẩn"); win.geometry("800x640"); win.transient(self.root); win.grab_set()
         kind=tk.StringVar(value="txt")
-        method=tk.StringVar(value="MMS — thử nghiệm phi thương mại")
+        method=tk.StringVar(value="CTC nhạc Việt — thử nghiệm phi thương mại")
         ttk.Label(win,text="Dán lời chuẩn đúng bản thu, gồm cả các đoạn lặp. TXT: chọn MMS căn trực tiếp vocal hoặc đối chiếu Whisper. LRC/SRT dùng mốc câu có sẵn.",wraplength=740).pack(padx=12,pady=10,anchor="w")
         ttk.Combobox(win,textvariable=kind,values=["txt","lrc","srt","json"],state="readonly").pack(anchor="w",padx=12)
-        ttk.Combobox(win,textvariable=method,values=["MMS — thử nghiệm phi thương mại","Whisper — đối chiếu cũ"],state="readonly").pack(anchor="w",padx=12,pady=5)
+        ttk.Combobox(win,textvariable=method,values=["CTC nhạc Việt — thử nghiệm phi thương mại","VietLyrics — đối chiếu lời chuẩn","MMS — thử nghiệm phi thương mại","Whisper — đối chiếu cũ"],state="readonly").pack(anchor="w",padx=12,pady=5)
         editor=tk.Text(win,wrap="word",undo=True); editor.pack(fill="both",expand=True,padx=12,pady=8)
         saved=p/"reference_lyrics.json"
         if saved.is_file():
@@ -365,8 +365,9 @@ class Studio:
             text=editor.get("1.0","end-1c").strip(); fmt=kind.get()
             if not text: messagebox.showerror("Lời bài hát","Nhập lời trước.",parent=win); return
             if len(text)>200000: messagebox.showerror("Lời bài hát","File lời quá lớn.",parent=win); return
-            acoustic=fmt=="txt" and method.get().startswith("MMS")
-            if acoustic and not messagebox.askyesno("MMS thử nghiệm","Mô hình MMS chỉ dùng đánh giá phi thương mại cho đến khi xác minh giấy phép. Tiếp tục thử nghiệm?",parent=win): return
+            selected_method=method.get()
+            acoustic=fmt=="txt" and selected_method.startswith(("MMS","CTC"))
+            if acoustic and not messagebox.askyesno("Thử nghiệm","Mô hình chỉ dùng đánh giá phi thương mại. Tiếp tục thử nghiệm?",parent=win): return
             try:
                 saved.write_text(json.dumps({"kind":fmt,"text":text},ensure_ascii=False,indent=2),encoding="utf-8")
             except OSError as e:
@@ -378,11 +379,22 @@ class Studio:
                 if acoustic:
                     vocal=p/"htdemucs"/"source"/"vocals.wav"
                     if not vocal.is_file(): raise FileNotFoundError("Thiếu vocals.wav trong htdemucs/source.")
-                    self.stage("MMS — căn chỉnh trực tiếp âm thanh")
-                    from acoustic_align import acoustic_align
-                    words=acoustic_align(text,vocal,self.percent,self.emit)
+                    if selected_method.startswith("CTC"):
+                        self.stage("CTC nhạc Việt — căn chỉnh âm thanh")
+                        from viet_lyrics import align_vietnamese
+                        words=align_vietnamese(text,p/"source.wav",self.percent,self.emit)
+                    else:
+                        self.stage("MMS — căn chỉnh trực tiếp âm thanh")
+                        from acoustic_align import acoustic_align
+                        words=acoustic_align(text,vocal,self.percent,self.emit)
                 elif fmt=="txt":
-                    raw=json.loads((p/"words.json").read_text(encoding="utf-8-sig"))
+                    if selected_method.startswith("VietLyrics"):
+                        self.stage("VietLyrics — nhận diện giọng hát")
+                        from viet_lyrics import transcribe_viet
+                        raw=transcribe_viet(p/"source.wav")
+                        (p/"words.vietlyrics.json").write_text(json.dumps(raw,ensure_ascii=False,indent=2),encoding="utf-8")
+                    else:
+                        raw=json.loads((p/"words.json").read_text(encoding="utf-8-sig"))
                     words,ratio=align_text(text,raw,total)
                     self.emit(f"Khớp từ với AI: {ratio:.1%}. Từ không khớp được nội suy; cần kiểm tra nhịp.")
                 elif fmt in ("lrc","srt"):
@@ -393,7 +405,18 @@ class Studio:
                 words,changed=normalize_words(words,total)
                 if any(not isinstance(w.get("word"),str) or not w["word"].strip() for w in words):
                     raise ValueError("JSON phải có word, start, end hợp lệ.")
-                (p/"words.reference.json").write_text(json.dumps(words,ensure_ascii=False,indent=2),encoding="utf-8")
+                if fmt=="txt":
+                    from lyrics_align import tokens, key
+                    expected=[w for w,_ in tokens(text)]
+                    if [key(w) for w in expected]!=[key(w["word"]) for w in words]:
+                        raise ValueError("Thiếu hoặc sai thứ tự từ so với lời chuẩn. Không ghi đè kết quả cũ.")
+                warnings=[i+1 for i,w in enumerate(words) if w["end"]-w["start"]<0.08 or w["end"]-w["start"]>3 or ("score" in w and w["score"]<0.2)]
+                report={"method":selected_method,"word_count":len(words),"review_word_indices":warnings,"note":"Cảnh báo heuristic, không phải độ chính xác đo được."}
+                (p/"alignment_report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+                self.emit(f"Cần kiểm tra {len(warnings)} từ có thời lượng hoặc điểm âm học bất thường.")
+                dest=p/"words.reference.json"
+                if dest.exists(): shutil.copyfile(dest,p/"words.reference.backup.json")
+                dest.write_text(json.dumps(words,ensure_ascii=False,indent=2),encoding="utf-8")
                 saved.write_text(json.dumps({"kind":fmt,"text":text},ensure_ascii=False,indent=2),encoding="utf-8")
                 self.emit(f"Đã lưu {len(words)} từ chuẩn. Render sẽ ưu tiên lời chuẩn; words.json gốc giữ nguyên.")
             self.task(work)
@@ -463,6 +486,27 @@ class Studio:
                 dest.write_text(json.dumps(words,ensure_ascii=False,indent=2),encoding="utf-8")
                 win.destroy(); self.status.set("Đã lưu timing thủ công; render lại để kiểm tra.")
             except Exception as e: messagebox.showerror("Timing",str(e),parent=win)
+        player=[None]
+        def stop_audio():
+            if player[0] is not None and player[0].poll() is None: player[0].terminate()
+            player[0]=None
+        def listen():
+            ids=tree.selection()
+            if not ids: return messagebox.showinfo("Nghe vocal","Chọn từ hoặc nhóm từ.",parent=win)
+            stop_audio()
+            a=max(0,min(words[int(i)]["start"] for i in ids)-1)
+            b=min(total,max(words[int(i)]["end"] for i in ids)+1)
+            vocal=p/"htdemucs"/"source"/"vocals.wav"
+            if not vocal.is_file(): vocal=p/"source.wav"
+            try: player[0]=subprocess.Popen(["ffplay","-nodisp","-autoexit","-ss",str(a),"-t",str(b-a),str(vocal)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+            except OSError as e: messagebox.showerror("Nghe vocal",str(e),parent=win)
+        def close_editor():
+            stop_audio(); win.destroy()
+        win.protocol("WM_DELETE_WINDOW",close_editor)
+        win.bind("<Destroy>",lambda e:stop_audio() if e.widget==win else None)
+        audio_row=ttk.Frame(win); audio_row.pack(fill="x",padx=10,pady=4)
+        ttk.Button(audio_row,text="Nghe vocal đoạn đã chọn",command=listen).pack(side="left")
+        ttk.Button(audio_row,text="Dừng nghe",command=stop_audio).pack(side="left",padx=5)
         ttk.Button(row,text="Sửa từ đã chọn",command=edit).pack(side="left",padx=5)
         ttk.Button(row,text="Lưu thời gian",command=save).pack(side="right")
         tree.bind("<Double-1>",lambda e:edit())
