@@ -46,24 +46,41 @@ def align_vietnamese(text, audio, progress, log):
     if info.get("missing_keys") or info.get("mismatched_keys"):
         raise RuntimeError("Checkpoint không tương thích: "+str(info))
     model.eval()
-    audio,sr=torchaudio.load(str(audio),backend="soundfile")
-    audio=audio.mean(0)
-    if sr!=16000: audio=torchaudio.functional.resample(audio,sr,16000)
-    total=audio.numel()
-    if not 16000<=total<=16000*900: raise ValueError("Hỗ trợ audio từ 1 giây đến 15 phút.")
+    del info
+    import soundfile as sf
+    import gc
+    import numpy as np
     stride=int(model.config.inputs_to_logits_ratio)
-    block=480*stride; context=100*stride
+    block=200*stride
+    context=50*stride
     parts=[]
-    with torch.inference_mode():
-        for start in range(0,total,block):
-            end=min(total,start+block); left=max(0,start-context); right=min(total,end+context)
-            x=extractor(audio[left:right].numpy(),sampling_rate=16000,return_tensors="pt").input_values
-            logits=model(x).logits[0]
-            lo=(start-left)//stride; hi=min(logits.shape[0],(end-left)//stride)
-            if hi>lo: parts.append(logits[lo:hi].log_softmax(-1).cpu())
-            progress(90*end/total)
+    with sf.SoundFile(str(audio)) as f:
+        sr=f.samplerate
+        total=round(len(f)*16000/sr)
+        if not 16000<=total<=16000*900: raise ValueError("Hỗ trợ audio từ 1 giây đến 15 phút.")
+        log("Đọc từng đoạn WAV từ ổ cứng, không nạp toàn bộ bài hát vào RAM.")
+        with torch.inference_mode():
+            for start in range(0,total,block):
+                end=min(total,start+block)
+                left=max(0,start-context); right=min(total,end+context)
+                first=round(left*sr/16000); last=min(len(f),round(right*sr/16000))
+                f.seek(first)
+                data=f.read(last-first,dtype="float32",always_2d=True)
+                audio_part=torch.from_numpy(data.mean(axis=1))
+                del data
+                if sr!=16000: audio_part=torchaudio.functional.resample(audio_part,sr,16000)
+                x=extractor(audio_part.numpy(),sampling_rate=16000,return_tensors="pt").input_values
+                logits=model(x).logits[0]
+                lo=(start-left)//stride; hi=min(logits.shape[0],(end-left)//stride)
+                if hi>lo: parts.append(logits[lo:hi].log_softmax(-1).cpu().clone())
+                del audio_part,x,logits
+                progress(90*end/total)
+    del model, extractor
+    gc.collect()
+    log("Đã giải phóng mô hình; bắt đầu căn chỉnh CTC.")
     emission=torch.cat(parts)
-    del model,parts,audio
+    del parts
+    gc.collect()
     blank=tok.pad_token_id
     path,scores=torchaudio.functional.forced_align(emission.unsqueeze(0),torch.tensor([target],dtype=torch.int32),blank=blank)
     spans=torchaudio.functional.merge_tokens(path[0],scores[0].exp(),blank=blank)
