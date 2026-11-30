@@ -4,6 +4,7 @@ from urllib.parse import urlparse, parse_qs
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+from lyrics_align import align_text, timed_words
 
 ROOT = Path(__file__).resolve().parent / "projects"
 ROOT.mkdir(parents=True, exist_ok=True)
@@ -79,7 +80,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             chunks.append("{"+chr(92)+"kf"+str(dur)+"}"+clean(item["word"]).strip())
         rows.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Karaoke,,0,0,0,,"+" ".join(chunks))
     for item in words:
-        if group and (len(group)>= (5 if vertical else 8) or float(item["start"])-float(group[-1]["end"])>0.65):
+        if group and (item.get("line")!=group[-1].get("line") or len(group)>= (5 if vertical else 8) or float(item["start"])-float(group[-1]["end"])>0.65):
             flush(); group=[]
         group.append(item)
     flush()
@@ -101,10 +102,10 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.6.1"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.7"); root.geometry("900x810"); root.minsize(760,650)
         self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
-        self.project=None; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
+        self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
         frame=ttk.Frame(root,padding=20); frame.pack(fill="both",expand=True)
         ttk.Label(frame,text="KARAOKE AI STUDIO",font=("Arial",22,"bold")).pack(anchor="w")
         ttk.Label(frame,text="Link YouTube (ưu tiên nếu đã nhập)").pack(anchor="w",pady=(12,0))
@@ -118,7 +119,7 @@ class Studio:
         ttk.Checkbutton(frame,text="Tôi có quyền xử lý nhạc, lời và hình nền",variable=self.rights).pack(anchor="w",pady=10)
         ttk.Checkbutton(frame,text="Video dọc 9:16 (bỏ chọn: 16:9)",variable=self.vertical).pack(anchor="w")
         self.buttons=[]
-        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Mở lại dự án đã xử lý",self.reopen),("2. Mở thư mục dự án / sửa words.json",self.open_folder),("3. Render karaoke MP4",self.render)]:
+        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Mở lại dự án đã xử lý",self.reopen),("2. Nhập / chỉnh lời chuẩn và đồng bộ",self.lyrics_editor),("Mở thư mục dự án",self.open_folder),("3. Render karaoke MP4",self.render)]:
             b=ttk.Button(frame,text=title,command=fn); b.pack(fill="x",pady=5); self.buttons.append(b)
         ttk.Label(frame,textvariable=self.status,wraplength=720).pack(anchor="w",pady=12)
         self.progress=ttk.Progressbar(frame,mode="determinate",maximum=100)
@@ -264,6 +265,63 @@ class Studio:
         self.progress_text.set("Sẵn sàng render — xác nhận quyền sử dụng trước.")
         self.elapsed.set("")
         self.log.configure(state="normal"); self.log.delete("1.0","end"); self.log.configure(state="disabled")
+    def lyrics_editor(self):
+        p=self.project
+        if self.busy or not p or not (p/"beat.wav").is_file():
+            messagebox.showerror("Lời bài hát","Hãy mở dự án đã tách beat trước."); return
+        if not self.rights.get():
+            messagebox.showerror("Lời bài hát","Xác nhận quyền sử dụng trước."); return
+        win=tk.Toplevel(self.root); win.title("Lời bài hát chuẩn"); win.geometry("800x640"); win.transient(self.root); win.grab_set()
+        kind=tk.StringVar(value="txt")
+        ttk.Label(win,text="Dán lời chuẩn đúng bản thu, gồm cả các đoạn lặp. TXT căn theo kết quả AI; LRC/SRT dùng mốc câu có sẵn.",wraplength=740).pack(padx=12,pady=10,anchor="w")
+        ttk.Combobox(win,textvariable=kind,values=["txt","lrc","srt","json"],state="readonly").pack(anchor="w",padx=12)
+        editor=tk.Text(win,wrap="word",undo=True); editor.pack(fill="both",expand=True,padx=12,pady=8)
+        saved=p/"reference_lyrics.json"
+        if saved.is_file():
+            try:
+                ref=json.loads(saved.read_text(encoding="utf-8")); kind.set(ref["kind"]); editor.insert("1.0",ref["text"])
+            except (OSError,ValueError,KeyError): pass
+        def load():
+            f=filedialog.askopenfilename(parent=win,filetypes=[("Lời bài hát","*.txt *.lrc *.srt *.json"),("Tất cả","*.*")])
+            if not f: return
+            try:
+                text=Path(f).read_text(encoding="utf-8-sig")
+                ext=Path(f).suffix.lower().lstrip(".")
+                if ext not in ("txt","lrc","srt","json"): raise ValueError("Chỉ hỗ trợ TXT/LRC/SRT/JSON.")
+                kind.set(ext); editor.delete("1.0","end"); editor.insert("1.0",text)
+            except Exception as e: messagebox.showerror("Đọc file",str(e),parent=win)
+        def apply():
+            text=editor.get("1.0","end-1c").strip(); fmt=kind.get()
+            if not text: messagebox.showerror("Lời bài hát","Nhập lời trước.",parent=win); return
+            if len(text)>200000: messagebox.showerror("Lời bài hát","File lời quá lớn.",parent=win); return
+            win.destroy()
+            def work():
+                self.stage("Căn chỉnh lời chuẩn")
+                total=duration(p/"beat.wav")
+                if fmt=="txt":
+                    raw=json.loads((p/"words.json").read_text(encoding="utf-8-sig"))
+                    words,ratio=align_text(text,raw,total)
+                    self.emit(f"Khớp từ với AI: {ratio:.1%}. Từ không khớp được nội suy; cần kiểm tra nhịp.")
+                elif fmt in ("lrc","srt"):
+                    words=timed_words(text,fmt,total)
+                    self.emit("Dùng timestamp từng câu; thời gian từng chữ được chia đều, chưa căn theo âm thanh.")
+                else:
+                    words=json.loads(text)
+                words,changed=normalize_words(words,total)
+                if any(not isinstance(w.get("word"),str) or not w["word"].strip() for w in words):
+                    raise ValueError("JSON phải có word, start, end hợp lệ.")
+                (p/"words.reference.json").write_text(json.dumps(words,ensure_ascii=False,indent=2),encoding="utf-8")
+                saved.write_text(json.dumps({"kind":fmt,"text":text},ensure_ascii=False,indent=2),encoding="utf-8")
+                self.emit(f"Đã lưu {len(words)} từ chuẩn. Render sẽ ưu tiên lời chuẩn; words.json gốc giữ nguyên.")
+            self.task(work)
+        def reset():
+            if not messagebox.askyesno("Lời AI","Bỏ chọn lời chuẩn và quay về lời AI gốc?",parent=win): return
+            (p/"words.reference.json").unlink(missing_ok=True)
+            win.destroy(); self.status.set("Đã chọn lời AI gốc.")
+        bar=ttk.Frame(win); bar.pack(fill="x",padx=12,pady=12)
+        ttk.Button(bar,text="Nhập file",command=load).pack(side="left")
+        ttk.Button(bar,text="Dùng lời AI gốc",command=reset).pack(side="left",padx=8)
+        ttk.Button(bar,text="Đồng bộ và lưu lời chuẩn",command=apply).pack(side="right")
     def open_folder(self):
         import os
         os.startfile(str(self.project or ROOT))
@@ -272,7 +330,9 @@ class Studio:
         if not p or not (p/"words.json").is_file() or not (p/"beat.wav").is_file() or not self.rights.get():
             messagebox.showerror("Kiểm tra","Cần xử lý bài hát và xác nhận quyền trước khi render."); return
         def work():
-            words=json.loads((p/"words.json").read_text(encoding="utf-8-sig"))
+            lyric_path=p/"words.reference.json" if (p/"words.reference.json").is_file() else p/"words.json"
+            self.emit("Nguồn lời render: "+lyric_path.name)
+            words=json.loads(lyric_path.read_text(encoding="utf-8-sig"))
             self.stage("Kiểm tra và chuẩn hóa timestamp")
             total=duration(p/"beat.wav")
             words,changed=normalize_words(words,total)
