@@ -11,3 +11,6 @@ Prototype limitations: CPU only, one active project per app session, no project 
 
 ## YouTube source
 Paste a single HTTPS YouTube video, Shorts or youtu.be link into the YouTube field. It takes priority over a local file. Confirm that both the rights holder and platform terms permit downloading and processing. yt-dlp downloads the permitted audio and FFmpeg converts it to WAV; source.json records video URL, title and channel. No playlist, authentication or restriction bypass is implemented. If downloading fails or is not permitted, clear the URL and select an authorized local file. Run setup.bat again after updating. YouTube extraction is not yet tested end-to-end and can break when the service changes.
+
+## V0.6 graphical progress
+After setup, double-click KaraokeStudio.vbs to launch without CMD. The UI displays stage progress (where measurable), elapsed time and logs. Full logs are stored in each project as processing.log. Keep the app open while processing. Windows end-to-end testing is pending.
