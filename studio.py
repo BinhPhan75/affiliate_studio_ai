@@ -84,22 +84,36 @@ Style: Karaoke,Arial,64,&H0000FFFF,&H00FFFFFF,&H00101010,&H80000000,-1,0,0,0,100
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    rows=[]; group=[]
-    def flush():
-        if not group: return
-        start=float(group[0]["start"]); end=float(group[-1]["end"])
-        chunks=[]
-        for i,item in enumerate(group):
-            next_start=float(group[i+1]["start"]) if i+1<len(group) else end
-            dur=max(1,round((next_start-float(item["start"]))*100))
-            chunks.append("{"+chr(92)+"kf"+str(dur)+"}"+clean(item["word"]).strip())
-        rows.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Karaoke,,0,0,0,,"+" ".join(chunks))
+    groups=[]; group=[]
     for item in words:
-        if group and (item.get("line")!=group[-1].get("line") or len(group)>= (5 if vertical else 8) or float(item["start"])-float(group[-1]["end"])>0.65):
-            flush(); group=[]
+        if group and (item.get("line")!=group[-1].get("line") or len(group)>=(5 if vertical else 8) or float(item["start"])-float(group[-1]["end"])>0.65):
+            groups.append(group); group=[]
         group.append(item)
-    flush()
+    if group: groups.append(group)
+    rows=[]
+    for i,group in enumerate(groups):
+        start=round(float(group[0]["start"])*100)
+        end=round(float(group[-1]["end"])*100)
+        show=max(0,start-300)
+        if i>=2: show=max(show,round(float(groups[i-2][-1]["end"])*100))
+        y=h-(245 if i%2==0 else 145)
+        # Static preview before singing, then use the exact same position for karaoke.
+        prefix=r"{\an2\pos("+str(w//2)+","+str(y)+")}"
+        plain=" ".join(clean(x["word"]).strip() for x in group)
+        if show<start:
+            rows.append(f"Dialogue: 0,{ass_time(show/100)},{ass_time(start/100)},Karaoke,,0,0,0,,"+prefix+r"{\1c&HFFFFFF&}"+plain)
+        chunks=[]
+        for j,item in enumerate(group):
+            word_start=round(float(item["start"])*100)
+            word_end=round(float(item["end"])*100)
+            # Fill only during the sung word; use an invisible timing spacer for gaps.
+            chunks.append(r"{\kf"+str(max(1,word_end-word_start))+"}"+clean(item["word"]).strip())
+            if j+1<len(group):
+                gap=max(0,round(float(group[j+1]["start"])*100)-word_end)
+                chunks.append(r"{\k"+str(gap)+"} ")
+        rows.append(f"Dialogue: 0,{ass_time(start/100)},{ass_time(end/100)},Karaoke,,0,0,0,,"+prefix+"".join(chunks))
     path.write_text(header+"\n".join(rows)+"\n",encoding="utf-8-sig")
+
 
 def youtube_url(value):
     u=urlparse(value.strip())
@@ -117,7 +131,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.8"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.8.1"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -136,7 +150,7 @@ class Studio:
         ttk.Checkbutton(frame,text="Tôi có quyền xử lý nhạc, lời và hình nền",variable=self.rights).pack(anchor="w",pady=10)
         ttk.Checkbutton(frame,text="Video dọc 9:16 (bỏ chọn: 16:9)",variable=self.vertical).pack(anchor="w")
         self.buttons=[]
-        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Mở lại dự án đã xử lý",self.reopen),("Đổi tên dự án hiện tại",self.rename_project),("2. Nhập / chỉnh lời chuẩn và đồng bộ",self.lyrics_editor),("Mở thư mục dự án",self.open_folder),("3. Render karaoke MP4",self.render)]:
+        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Mở lại dự án đã xử lý",self.reopen),("Đổi tên dự án hiện tại",self.rename_project),("2. Nhập / chỉnh lời chuẩn và đồng bộ",self.lyrics_editor),("Mở thư mục dự án",self.open_folder),("Chỉnh thời gian từng chữ / toàn bài",self.timing_editor),("3. Render karaoke MP4",self.render)]:
             b=ttk.Button(frame,text=title,command=fn); b.pack(fill="x",pady=5); self.buttons.append(b)
         ttk.Label(frame,textvariable=self.status,wraplength=720).pack(anchor="w",pady=12)
         self.progress=ttk.Progressbar(frame,mode="determinate",maximum=100)
@@ -391,6 +405,67 @@ class Studio:
         ttk.Button(bar,text="Nhập file",command=load).pack(side="left")
         ttk.Button(bar,text="Dùng lời AI gốc",command=reset).pack(side="left",padx=8)
         ttk.Button(bar,text="Đồng bộ và lưu lời chuẩn",command=apply).pack(side="right")
+    def timing_editor(self):
+        p=self.project
+        if self.busy or not p or not self.rights.get(): return messagebox.showerror("Timing","Mở dự án và xác nhận quyền sử dụng trước.")
+        src=p/"words.reference.json" if (p/"words.reference.json").is_file() else p/"words.json"
+        try:
+            words,_=normalize_words(json.loads(src.read_text(encoding="utf-8-sig")),duration(p/"beat.wav"))
+            total=duration(p/"beat.wav")
+        except Exception as e: return messagebox.showerror("Timing",str(e))
+        win=tk.Toplevel(self.root); win.title("Chỉnh thời gian karaoke"); win.geometry("850x650"); win.transient(self.root); win.grab_set()
+        ttk.Label(win,text="Chọn một từ để sửa. Dịch âm = chạy sớm hơn; dương = chạy muộn hơn. Đơn vị: giây.").pack(pady=8)
+        tree=ttk.Treeview(win,columns=("word","start","end"),show="headings",selectmode="extended")
+        for col,label in [("word","Lời"),("start","Bắt đầu"),("end","Kết thúc")]: tree.heading(col,text=label)
+        tree.pack(fill="both",expand=True,padx=10)
+        def refresh():
+            selection=tree.selection()
+            tree.delete(*tree.get_children())
+            for i,x in enumerate(words): tree.insert("","end",iid=str(i),values=(x["word"],f'{x["start"]:.2f}',f'{x["end"]:.2f}'))
+            for item in selection:
+                if tree.exists(item): tree.selection_add(item)
+        refresh()
+        row=ttk.Frame(win); row.pack(fill="x",padx=10,pady=6)
+        offset=tk.StringVar(value="-0.5")
+        ttk.Entry(row,textvariable=offset,width=10).pack(side="left")
+        def shift(all_words):
+            try:
+                d=float(offset.get())
+                if not math.isfinite(d): raise ValueError("Số giây không hợp lệ.")
+                ids=list(range(len(words))) if all_words else [int(i) for i in tree.selection()]
+                if not ids: raise ValueError("Chọn từ cần chỉnh.")
+                for i in ids:
+                    x=words[i]; length=x["end"]-x["start"]
+                    x["start"]=max(0,min(total-length,x["start"]+d)); x["end"]=x["start"]+length
+                refresh()
+            except Exception as e: messagebox.showerror("Timing",str(e),parent=win)
+        ttk.Button(row,text="Dịch từ đã chọn",command=lambda:shift(False)).pack(side="left",padx=5)
+        ttk.Button(row,text="Dịch toàn bài",command=lambda:shift(True)).pack(side="left")
+        def edit():
+            ids=tree.selection()
+            if len(ids)!=1: return
+            x=words[int(ids[0])]
+            s=simpledialog.askstring("Sửa từ","Nhập lời:",initialvalue=x["word"],parent=win)
+            if not s or not s.strip(): return
+            a=simpledialog.askfloat("Timing","Bắt đầu (giây)",initialvalue=x["start"],parent=win)
+            if a is None: return
+            b=simpledialog.askfloat("Timing","Kết thúc (giây)",initialvalue=x["end"],parent=win)
+            if b is None: return
+            if not 0<=a<b<=total: return messagebox.showerror("Timing","Thời gian không hợp lệ.",parent=win)
+            x.update(word=s,start=a,end=b); refresh()
+        def save():
+            try:
+                for i,x in enumerate(words):
+                    if not 0<=x["start"]<x["end"]<=total or (i and x["start"]<words[i-1]["end"]-0.00001):
+                        raise ValueError(f"Từ {i+1} bị chồng thời gian hoặc sai thứ tự. Hãy chỉnh lại.")
+                dest=p/"words.reference.json"
+                if dest.exists(): shutil.copyfile(dest,p/"words.reference.backup.json")
+                dest.write_text(json.dumps(words,ensure_ascii=False,indent=2),encoding="utf-8")
+                win.destroy(); self.status.set("Đã lưu timing thủ công; render lại để kiểm tra.")
+            except Exception as e: messagebox.showerror("Timing",str(e),parent=win)
+        ttk.Button(row,text="Sửa từ đã chọn",command=edit).pack(side="left",padx=5)
+        ttk.Button(row,text="Lưu thời gian",command=save).pack(side="right")
+        tree.bind("<Double-1>",lambda e:edit())
     def open_folder(self):
         import os
         os.startfile(str(self.project or ROOT))
