@@ -1,5 +1,5 @@
 """Local karaoke prototype. Python 3.11, FFmpeg with libass, Demucs, faster-whisper."""
-import json, shutil, subprocess, sys, threading, queue, uuid, re
+import json, shutil, subprocess, sys, threading, queue, uuid, re, os, wave, traceback, time
 from urllib.parse import urlparse, parse_qs
 from pathlib import Path
 import tkinter as tk
@@ -7,8 +7,32 @@ from tkinter import ttk, filedialog, messagebox
 
 ROOT = Path(__file__).resolve().parent / "projects"
 ROOT.mkdir(parents=True, exist_ok=True)
-def run(args, cwd=None):
-    subprocess.run([str(a) for a in args], cwd=cwd, check=True)
+def run(args, cwd=None, on_line=None):
+    args=[str(a) for a in args]
+    with subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, encoding="utf-8", errors="replace", bufsize=1,
+                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)) as proc:
+        for line in proc.stdout:
+            if on_line: on_line(line.strip())
+        if proc.wait(): raise subprocess.CalledProcessError(proc.returncode,args)
+
+def duration(path):
+    with wave.open(str(path),"rb") as audio:
+        return audio.getnframes()/audio.getframerate()
+
+class QueueWriter:
+    def __init__(self, emit): self.emit=emit
+    def write(self, text):
+        if text.strip(): self.emit(text.strip())
+        return len(text)
+    def flush(self): pass
+    def isatty(self): return False
+
+class DownloadLogger:
+    def __init__(self, emit): self.emit=emit
+    def debug(self,msg): self.emit(msg)
+    def warning(self,msg): self.emit("WARNING: "+msg)
+    def error(self,msg): self.emit("ERROR: "+msg)
 def ass_time(t):
     n = max(0, round(float(t)*100))
     return f"{n//360000}:{n//6000%60:02}:{n//100%60:02}.{n%100:02}"
@@ -60,10 +84,10 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.5"); root.geometry("780x640")
+        self.root=root; root.title("Karaoke AI Studio — Local V0.6"); root.geometry("900x810"); root.minsize(760,650)
         self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
-        self.project=None; self.events=queue.Queue(); self.busy=False
+        self.project=None; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
         frame=ttk.Frame(root,padding=20); frame.pack(fill="both",expand=True)
         ttk.Label(frame,text="KARAOKE AI STUDIO",font=("Arial",22,"bold")).pack(anchor="w")
         ttk.Label(frame,text="Link YouTube (ưu tiên nếu đã nhập)").pack(anchor="w",pady=(12,0))
@@ -80,29 +104,92 @@ class Studio:
         for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("2. Mở thư mục dự án / sửa words.json",self.open_folder),("3. Render karaoke MP4",self.render)]:
             b=ttk.Button(frame,text=title,command=fn); b.pack(fill="x",pady=5); self.buttons.append(b)
         ttk.Label(frame,textvariable=self.status,wraplength=720).pack(anchor="w",pady=12)
+        self.progress=ttk.Progressbar(frame,mode="determinate",maximum=100)
+        self.progress.pack(fill="x")
+        self.progress_text=tk.StringVar(value="Chưa xử lý")
+        ttk.Label(frame,textvariable=self.progress_text).pack(anchor="w")
+        self.elapsed=tk.StringVar(value="")
+        ttk.Label(frame,textvariable=self.elapsed).pack(anchor="w")
+        logs=ttk.LabelFrame(frame,text="Nhật ký xử lý",padding=5); logs.pack(fill="both",expand=True,pady=(8,0))
+        scroll=ttk.Scrollbar(logs); scroll.pack(side="right",fill="y")
+        self.log=tk.Text(logs,height=9,wrap="word",state="disabled",yscrollcommand=scroll.set)
+        self.log.pack(fill="both",expand=True); scroll.config(command=self.log.yview)
+        ttk.Button(frame,text="Mở thư mục nhật ký / dự án",command=self.open_folder).pack(anchor="e")
+        root.protocol("WM_DELETE_WINDOW",self.close)
         root.after(150,self.poll)
+    def close(self):
+        if self.busy:
+            messagebox.showinfo("Đang xử lý","Hãy hoàn tất công đoạn hiện tại trước khi đóng phần mềm.")
+        else: self.root.destroy()
+    def emit(self,msg):
+        self.events.put(("log",str(msg)))
+        if self.log_path:
+            try:
+                with self.log_path.open("a",encoding="utf-8") as f: f.write(str(msg)+"\n")
+            except OSError: pass
+    def stage(self,name):
+        self.events.put(("stage",name)); self.emit(name)
+    def percent(self,value):
+        self.events.put(("percent",max(0,min(100,float(value)))))
+    def command(self,args,cwd=None,mode="",total=0):
+        def line(msg):
+            if not msg: return
+            if mode=="demucs":
+                m=re.search(r"(?<!\d)(\d{1,3})%\|",msg)
+                if m: self.percent(int(m.group(1)))
+            if mode=="render" and total>0 and msg.startswith("out_time_us="):
+                try: self.percent(int(msg.split("=",1)[1])/1000000/total*100)
+                except ValueError: pass
+            self.emit(msg)
+        run(args,cwd=cwd,on_line=line)
+    def download_hook(self,d):
+        if d.get("status")=="downloading":
+            total=d.get("total_bytes") or d.get("total_bytes_estimate")
+            if total: self.percent(d.get("downloaded_bytes",0)/total*100)
+        elif d.get("status")=="finished":
+            self.stage("Chuyển đổi âm thanh tải về")
     def poll(self):
         try:
-            while True:
-                kind,msg=self.events.get_nowait(); self.status.set(msg)
-                if kind=="done":
+            for _ in range(200):
+                kind,msg=self.events.get_nowait()
+                if kind=="log":
+                    self.log.configure(state="normal")
+                    self.log.insert("end",msg+"\n")
+                    if int(self.log.index("end-1c").split(".")[0])>1500: self.log.delete("1.0","301.0")
+                    self.log.see("end"); self.log.configure(state="disabled")
+                elif kind=="stage":
+                    self.stage_name=msg; self.stage_started=time.monotonic()
+                    self.status.set(msg); self.progress.stop(); self.progress.configure(mode="indeterminate",value=0); self.progress.start(12)
+                    self.progress_text.set("Đang xử lý — chưa xác định %")
+                elif kind=="percent":
+                    self.progress.stop(); self.progress.configure(mode="determinate",value=msg)
+                    self.progress_text.set(f"{self.stage_name}: {msg:.1f}%")
+                elif kind in ("done","error"):
+                    self.status.set(msg); self.progress.stop()
+                    self.progress.configure(mode="determinate",value=100 if kind=="done" else 0)
+                    self.progress_text.set("Hoàn thành" if kind=="done" else "Có lỗi — xem nhật ký bên dưới")
                     self.busy=False
                     for b in self.buttons: b.configure(state="normal")
         except queue.Empty: pass
+        if self.busy:
+            self.elapsed.set(f"Thời gian đã chạy: {int(time.monotonic()-self.started)} giây")
         self.root.after(150,self.poll)
     def task(self,fn):
         if self.busy: return
-        self.busy=True
+        self.busy=True; self.started=time.monotonic()
+        self.log_path=self.project/"processing.log"
+        self.log.configure(state="normal"); self.log.delete("1.0","end"); self.log.configure(state="disabled")
         for b in self.buttons: b.configure(state="disabled")
         def worker():
-            try: fn(); self.events.put(("done","Hoàn thành: "+str(self.project)))
-            except Exception as e: self.events.put(("done","Lỗi: "+str(e)))
+            try: fn(); self.emit("Hoàn thành"); self.events.put(("done","Hoàn thành: "+str(self.project)))
+            except Exception as e:
+                self.emit(traceback.format_exc()); self.events.put(("error","Lỗi: "+str(e)))
         threading.Thread(target=worker,daemon=True).start()
     def analyze(self):
         source=Path(self.source.get())
         link=self.youtube.get().strip()
         if not self.rights.get() or (not link and not source.is_file()):
-            messagebox.showerror("Kiểm tra","Chọn file nhạc và xác nhận quyền sử dụng."); return
+            messagebox.showerror("Kiểm tra","Nhập link YouTube hoặc chọn file nhạc, và xác nhận quyền sử dụng."); return
         try:
             link=youtube_url(link) if link else ""
         except ValueError as e:
@@ -111,26 +198,34 @@ class Studio:
         project=self.project
         def work():
             if not shutil.which("ffmpeg"): raise RuntimeError("Chưa cài FFmpeg hoặc chưa thêm PATH.")
+            self.stage("Kiểm tra môi trường và nguồn nhạc")
             actual=source
             if link:
-                self.events.put(("status","Đang lấy âm thanh YouTube được phép sử dụng..."))
+                self.stage("Tải âm thanh YouTube")
                 from yt_dlp import YoutubeDL
-                opts={"format":"bestaudio/best","noplaylist":True,"outtmpl":str(project/"download.%(ext)s"),"postprocessors":[{"key":"FFmpegExtractAudio","preferredcodec":"wav"}],"writeinfojson":False}
+                opts={"format":"bestaudio/best","noplaylist":True,"outtmpl":str(project/"download.%(ext)s"),"postprocessors":[{"key":"FFmpegExtractAudio","preferredcodec":"wav"}],"writeinfojson":False,"logger":DownloadLogger(self.emit),"progress_hooks":[self.download_hook],"quiet":True,"noprogress":True}
                 with YoutubeDL(opts) as ydl:
                     info=ydl.extract_info(link,download=True)
                 actual=project/"download.wav"
                 if not actual.is_file(): raise RuntimeError("Không lấy được âm thanh. Dùng file nguồn được cấp phép.")
                 (project/"source.json").write_text(json.dumps({"url":link,"title":info.get("title"),"channel":info.get("channel"),"id":info.get("id")},ensure_ascii=False,indent=2),encoding="utf-8")
-            self.events.put(("status","Đang tách beat bằng Demucs (CPU)..."))
-            run(["ffmpeg","-y","-i",actual,"-vn","-ar","44100","-ac","2",project/"source.wav"])
-            run([sys.executable,"-m","demucs","-n","htdemucs","--two-stems","vocals","-d","cpu","-o",project,project/"source.wav"])
+            self.stage("Chuẩn hóa âm thanh WAV")
+            self.command(["ffmpeg","-y","-i",actual,"-vn","-ar","44100","-ac","2",project/"source.wav"])
+            self.stage("Tách beat và giọng hát (Demucs CPU)")
+            python=Path(sys.executable).with_name("python.exe")
+            self.command([python,"-u","-m","demucs","-n","htdemucs","--two-stems","vocals","-d","cpu","-o",project,project/"source.wav"],mode="demucs")
             stems=project/"htdemucs"/"source"
             shutil.copyfile(stems/"no_vocals.wav",project/"beat.wav")
-            self.events.put(("status","Đang nhận diện lời tiếng Việt..."))
+            self.stage("Nạp mô hình nhận diện lời")
             from faster_whisper import WhisperModel
             model=WhisperModel("small",device="cpu",compute_type="int8")
+            self.stage("Nhận diện lời tiếng Việt")
             segments,_=model.transcribe(str(stems/"vocals.wav"),language="vi",word_timestamps=True,condition_on_previous_text=False)
-            words=[{"start":w.start,"end":w.end,"word":w.word} for s in segments for w in (s.words or []) if w.start is not None and w.end is not None]
+            words=[]; total=duration(project/"source.wav")
+            for s in segments:
+                words.extend({"start":w.start,"end":w.end,"word":w.word} for w in (s.words or []) if w.start is not None and w.end is not None)
+                if total>0: self.percent(s.end/total*100)
+            self.stage("Lưu lời và thời gian chạy chữ")
             if not words: raise RuntimeError("Không nhận diện được lời; cần nhập words.json thủ công.")
             (project/"words.json").write_text(json.dumps(words,ensure_ascii=False,indent=2),encoding="utf-8")
         self.task(work)
@@ -151,11 +246,14 @@ class Studio:
             if not words: raise ValueError("Lời bài hát trống.")
             make_ass(words,p/"lyrics.ass",vertical)
             w,h=(1080,1920) if vertical else (1920,1080)
-            args=["ffmpeg","-y"]
+            args=["ffmpeg","-y","-nostats","-progress","pipe:1"]
             if bg: args+=["-loop","1","-framerate","30","-i",str(Path(bg).resolve())]
             else: args+=["-f","lavfi","-i",f"color=c=0x172338:s={w}x{h}:r=30"]
             args+=["-i","beat.wav","-vf",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,ass=lyrics.ass","-map","0:v","-map","1:a","-c:v","libx264","-preset","fast","-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-shortest","-movflags","+faststart", "karaoke_vertical.mp4" if vertical else "karaoke.mp4"]
-            self.events.put(("status","Đang render video...")); run(args,cwd=p)
+            self.stage("Render video karaoke"); self.command(args,cwd=p,mode="render",total=duration(p/"beat.wav"))
         self.task(work)
 if __name__=="__main__":
-    root=tk.Tk(); Studio(root); root.mainloop()
+    root=tk.Tk(); studio=Studio(root)
+    if sys.stdout is None: sys.stdout=QueueWriter(studio.emit)
+    if sys.stderr is None: sys.stderr=QueueWriter(studio.emit)
+    root.mainloop()
