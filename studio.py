@@ -86,32 +86,45 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     groups=[]; group=[]
     for item in words:
-        if group and (item.get("line")!=group[-1].get("line") or len(group)>=(5 if vertical else 8) or float(item["start"])-float(group[-1]["end"])>0.65):
+        # Explicit lyric lines take precedence over acoustic gaps.
+        explicit=item.get("line") is not None
+        if group and (item.get("line")!=group[-1].get("line") or (not explicit and (len(group)>=8 or float(item["start"])-float(group[-1]["end"])>1.5))):
             groups.append(group); group=[]
         group.append(item)
     if group: groups.append(group)
     rows=[]
+    starts=[round(float(g[0]["start"])*100) for g in groups]
+    ends=[round(float(g[-1]["end"])*100) for g in groups]
+    shows=[]
+    for i,start in enumerate(starts):
+        # Next line appears during the preceding line, but never overlaps its own slot.
+        show=max(0,start-400)
+        if i: show=min(show,starts[i-1])
+        if i>=2: show=max(show,ends[i-2])
+        shows.append(show)
     for i,group in enumerate(groups):
-        start=round(float(group[0]["start"])*100)
-        end=round(float(group[-1]["end"])*100)
-        show=max(0,start-300)
-        if i>=2: show=max(show,round(float(groups[i-2][-1]["end"])*100))
+        start,end,show=starts[i],ends[i],shows[i]
+        hold=max(end,min(end+400,shows[i+2])) if i+2<len(groups) else end+200
         y=h-(245 if i%2==0 else 145)
-        # Static preview before singing, then use the exact same position for karaoke.
-        prefix=r"{\an2\pos("+str(w//2)+","+str(y)+")}"
         plain=" ".join(clean(x["word"]).strip() for x in group)
+        # Conservative fit for long lines, keep the user's line intact.
+        fs=min(64,max(18,int((w-160)/(max(1,len(plain))*0.72))))
+        prefix=r"{\an2\pos("+str(w//2)+","+str(y)+r")\fs"+str(fs)+"}"
         if show<start:
             rows.append(f"Dialogue: 0,{ass_time(show/100)},{ass_time(start/100)},Karaoke,,0,0,0,,"+prefix+r"{\1c&HFFFFFF&}"+plain)
         chunks=[]
         for j,item in enumerate(group):
             word_start=round(float(item["start"])*100)
             word_end=round(float(item["end"])*100)
-            # Fill only during the sung word; use an invisible timing spacer for gaps.
-            chunks.append(r"{\kf"+str(max(1,word_end-word_start))+"}"+clean(item["word"]).strip())
-            if j+1<len(group):
-                gap=max(0,round(float(group[j+1]["start"])*100)-word_end)
-                chunks.append(r"{\k"+str(gap)+"} ")
-        rows.append(f"Dialogue: 0,{ass_time(start/100)},{ass_time(end/100)},Karaoke,,0,0,0,,"+prefix+"".join(chunks))
+            if j: chunks.append(" ")
+            # Absolute centiseconds relative to this dialogue; independent of gaps.
+            chunks.append(r"{\kt"+str(word_start-start)+r"\kf"+str(max(1,word_end-word_start))+"}"+clean(item["word"]).strip())
+        rows.append(f"Dialogue: 0,{ass_time(start/100)},{ass_time(hold/100)},Karaoke,,0,0,0,,"+prefix+"".join(chunks))
+        if i==0 and start>0:
+            for count in range(4,0,-1):
+                tick=start-count*100
+                if tick>=0:
+                    rows.append(f"Dialogue: 1,{ass_time(tick/100)},{ass_time((tick+100)/100)},Karaoke,,0,0,0,,"+r"{\an2\pos("+str(w//2)+","+str(h-350)+r")\fs38\1c&HFFFFFF&}"+str(count))
     path.write_text(header+"\n".join(rows)+"\n",encoding="utf-8-sig")
 
 
@@ -131,7 +144,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.9.2"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.10"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -150,7 +163,7 @@ class Studio:
         ttk.Checkbutton(frame,text="Tôi có quyền xử lý nhạc, lời và hình nền",variable=self.rights).pack(anchor="w",pady=10)
         ttk.Checkbutton(frame,text="Video dọc 9:16 (bỏ chọn: 16:9)",variable=self.vertical).pack(anchor="w")
         self.buttons=[]
-        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Mở lại dự án đã xử lý",self.reopen),("Đổi tên dự án hiện tại",self.rename_project),("2. Nhập / chỉnh lời chuẩn và đồng bộ",self.lyrics_editor),("Mở thư mục dự án",self.open_folder),("Chỉnh thời gian từng chữ / toàn bài",self.timing_editor),("3. Tạo bản kiểm tra có giọng ca sĩ",lambda:self.render(preview=True)),("Mở video kiểm tra",self.open_preview),("4. Duyệt nhịp và xuất karaoke MP4",self.render)]:
+        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Mở lại dự án đã xử lý",self.reopen),("Đổi tên dự án hiện tại",self.rename_project),("2. Nhập / chỉnh lời chuẩn và đồng bộ",self.lyrics_editor),("Nghe nhạc gốc",self.listen_original),("Mở thư mục dự án",self.open_folder),("Chỉnh thời gian từng chữ / toàn bài",self.timing_editor),("3. Tạo bản kiểm tra có giọng ca sĩ",lambda:self.render(preview=True)),("Mở video kiểm tra",self.open_preview),("4. Duyệt nhịp và xuất karaoke MP4",self.render)]:
             b=ttk.Button(frame,text=title,command=fn); b.pack(fill="x",pady=5); self.buttons.append(b)
         ttk.Label(frame,textvariable=self.status,wraplength=720).pack(anchor="w",pady=12)
         self.progress=ttk.Progressbar(frame,mode="determinate",maximum=100)
@@ -352,6 +365,10 @@ class Studio:
             self.status.set("Đã đổi tên: "+str(self.project))
         except OSError as e:
             messagebox.showerror("Đổi tên",str(e))
+    def listen_original(self):
+        if not self.project or not (self.project/"source.wav").is_file():
+            return messagebox.showinfo("Nhạc gốc","Mở dự án đã xử lý trước.")
+        os.startfile(str(self.project/"source.wav"))
     def lyrics_editor(self):
         p=self.project
         if self.busy or not p or not (p/"beat.wav").is_file():
@@ -379,11 +396,63 @@ class Studio:
                 if ext not in ("txt","lrc","srt","json"): raise ValueError("Chỉ hỗ trợ TXT/LRC/SRT/JSON.")
                 kind.set(ext); editor.delete("1.0","end"); editor.insert("1.0",text)
             except Exception as e: messagebox.showerror("Đọc file",str(e),parent=win)
+        def recognize():
+            if not (p/"source.wav").is_file():
+                return messagebox.showerror("Nhận diện","Thiếu source.wav.",parent=win)
+            draft=editor.get("1.0","end-1c").strip()
+            saved.write_text(json.dumps({"kind":kind.get(),"text":draft},ensure_ascii=False,indent=2),encoding="utf-8")
+            win.destroy()
+            def work():
+                self.stage("VietLyrics — nhận diện bản thu gốc")
+                (p/"reference_lyrics.worker.txt").write_text(draft,encoding="utf-8")
+                raw=self.isolated_ai("viet",p/"source.wav",p)
+                if not raw: raise ValueError("Không nhận diện được lời.")
+                (p/"words.vietlyrics.json").write_text(json.dumps(raw,ensure_ascii=False,indent=2),encoding="utf-8")
+                self.emit("Đã nhận diện. Mở lại cửa sổ lời và nhấn Đối chiếu lời để xem khác biệt.")
+            self.task(work)
+        def compare():
+            if kind.get()!="txt": return messagebox.showinfo("Đối chiếu","Chọn định dạng TXT.",parent=win)
+            from lyrics_align import key,tokens
+            from difflib import SequenceMatcher
+            draft=editor.get("1.0","end-1c")
+            ref=[w for w,_ in tokens(draft)]
+            src=p/"words.vietlyrics.json"
+            if not src.exists(): src=p/"words.json"
+            try:
+                raw=json.loads(src.read_text(encoding="utf-8-sig"))
+                heard=[(w,x["start"],x["end"]) for x in raw for w in x["word"].split() if key(w)]
+                if not ref or not heard: raise ValueError("Thiếu lời nhập hoặc dữ liệu nhận diện.")
+                sm=SequenceMatcher(None,[key(w) for w in ref],[key(x[0]) for x in heard],autojunk=False)
+                ratio=sm.ratio()
+                rows=[]
+                for tag,a,b,j,k in sm.get_opcodes():
+                    if tag=="equal": continue
+                    ts=heard[min(j,len(heard)-1)][1]
+                    rows.append(f"{ts:.2f}s | { {'replace':'Khác lời','delete':'Có thể không hát','insert':'Có thể hát thêm/lặp'}[tag] }\nLời nhập: {' '.join(ref[a:b]) or '—'}\nAI nghe: {' '.join(x[0] for x in heard[j:k]) or '—'}\n")
+                report=f"Nguồn: {src.name} | Tương đồng: {ratio:.1%}\nLời nhập: {len(ref)} từ; AI nghe: {len(heard)} từ.\nĐây là gợi ý, không phải lời đã xác minh. Nghe nhạc gốc trước khi sửa.\n\n"+"\n".join(rows)
+                (p/"lyrics_comparison.txt").write_text(report,encoding="utf-8")
+                dialog=tk.Toplevel(win); dialog.title("Đối chiếu lời bản thu"); dialog.geometry("850x620"); dialog.transient(win)
+                field=tk.Text(dialog,wrap="word"); field.pack(fill="both",expand=True); field.insert("1.0",report); field.config(state="disabled")
+                ttk.Button(dialog,text="Nghe nhạc gốc",command=self.listen_original).pack(side="left",padx=8,pady=8)
+                ttk.Button(dialog,text="Đóng để sửa lời",command=dialog.destroy).pack(side="right",padx=8)
+            except Exception as e: messagebox.showerror("Đối chiếu",str(e),parent=win)
         def apply():
             text=editor.get("1.0","end-1c").strip(); fmt=kind.get()
             if not text: messagebox.showerror("Lời bài hát","Nhập lời trước.",parent=win); return
             if len(text)>200000: messagebox.showerror("Lời bài hát","File lời quá lớn.",parent=win); return
             selected_method=method.get()
+            if fmt=="txt":
+                from lyrics_align import key,tokens
+                from difflib import SequenceMatcher
+                src=p/"words.vietlyrics.json"
+                if not src.exists(): src=p/"words.json"
+                try:
+                    ref=[key(w) for w,_ in tokens(text)]
+                    raw=json.loads(src.read_text(encoding="utf-8-sig"))
+                    heard=[key(w) for x in raw for w in x["word"].split() if key(w)]
+                    ratio=SequenceMatcher(None,ref,heard,autojunk=False).ratio()
+                    if ratio<0.4 and not messagebox.askyesno("Cảnh báo lời khác bản thu",f"Tương đồng với lời AI chỉ {ratio:.1%}. Có thể nhầm bài, thiếu đoạn lặp hoặc AI nghe sai. Bạn đã nghe và xác nhận đúng lời chưa?",parent=win): return
+                except (OSError,ValueError,KeyError): pass
             acoustic=fmt=="txt" and selected_method.startswith(("MMS","CTC"))
             if acoustic and not messagebox.askyesno("Thử nghiệm","Mô hình chỉ dùng đánh giá phi thương mại. Tiếp tục thử nghiệm?",parent=win): return
             try:
@@ -444,6 +513,10 @@ class Studio:
         ttk.Button(bar,text="Nhập file",command=load).pack(side="left")
         ttk.Button(bar,text="Dùng lời AI gốc",command=reset).pack(side="left",padx=8)
         ttk.Button(bar,text="Đồng bộ và lưu lời chuẩn",command=apply).pack(side="right")
+        tools=ttk.Frame(win); tools.pack(fill="x",padx=12,pady=4)
+        ttk.Button(tools,text="AI nghe lại bản thu (VietLyrics)",command=recognize).pack(side="left")
+        ttk.Button(tools,text="Đối chiếu lời",command=compare).pack(side="left",padx=8)
+        ttk.Button(tools,text="Nghe nhạc gốc",command=self.listen_original).pack(side="left")
     def timing_editor(self):
         p=self.project
         if self.busy or not p or not self.rights.get(): return messagebox.showerror("Timing","Mở dự án và xác nhận quyền sử dụng trước.")
