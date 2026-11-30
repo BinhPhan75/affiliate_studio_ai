@@ -3,11 +3,26 @@ import json, shutil, subprocess, sys, threading, queue, uuid, re, os, wave, trac
 from urllib.parse import urlparse, parse_qs
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 from lyrics_align import align_text, timed_words
 
 ROOT = Path(__file__).resolve().parent / "projects"
 ROOT.mkdir(parents=True, exist_ok=True)
+def safe_project_name(name):
+    name=re.sub(r'[<>:"/\\|?*\x00-\x1f]'," ",str(name))
+    name=" ".join(name.split()).strip(" .")[:80].rstrip(" .")
+    if not name: name="Bài hát"
+    if name.split(".")[0].upper() in {"CON","PRN","AUX","NUL",*(f"COM{i}" for i in range(1,10)),*(f"LPT{i}" for i in range(1,10))}:
+        name="_"+name
+    return name
+
+def unique_project_path(parent,name):
+    base=safe_project_name(name)
+    p=parent/base; i=2
+    while p.exists():
+        p=parent/f"{base} ({i})"; i+=1
+    return p
+
 def run(args, cwd=None, on_line=None):
     args=[str(a) for a in args]
     with subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -102,8 +117,8 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.7"); root.geometry("900x810"); root.minsize(760,650)
-        self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
+        self.root=root; root.title("Karaoke AI Studio — Local V0.7.1"); root.geometry("900x810"); root.minsize(760,650)
+        self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
         frame=ttk.Frame(root,padding=20); frame.pack(fill="both",expand=True)
@@ -111,6 +126,8 @@ class Studio:
         ttk.Label(frame,text="Link YouTube (ưu tiên nếu đã nhập)").pack(anchor="w",pady=(12,0))
         ttk.Entry(frame,textvariable=self.youtube).pack(fill="x")
         ttk.Label(frame,text="Chỉ tải khi chủ sở hữu và điều khoản nền tảng cho phép. Nếu không, dùng file được cấp phép.",wraplength=720).pack(anchor="w")
+        ttk.Label(frame,text="Tên bài hát / dự án (để trống: lấy tiêu đề nguồn)").pack(anchor="w",pady=(8,0))
+        ttk.Entry(frame,textvariable=self.song_name).pack(fill="x")
         for label,var,types in [("Nhạc nguồn",self.source,[("Media","*.mp3 *.wav *.m4a *.mp4 *.flac")]),("Hình nền (tùy chọn)",self.bg,[("Image","*.jpg *.jpeg *.png")])]:
             ttk.Label(frame,text=label).pack(anchor="w",pady=(12,0))
             row=ttk.Frame(frame); row.pack(fill="x")
@@ -119,7 +136,7 @@ class Studio:
         ttk.Checkbutton(frame,text="Tôi có quyền xử lý nhạc, lời và hình nền",variable=self.rights).pack(anchor="w",pady=10)
         ttk.Checkbutton(frame,text="Video dọc 9:16 (bỏ chọn: 16:9)",variable=self.vertical).pack(anchor="w")
         self.buttons=[]
-        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Mở lại dự án đã xử lý",self.reopen),("2. Nhập / chỉnh lời chuẩn và đồng bộ",self.lyrics_editor),("Mở thư mục dự án",self.open_folder),("3. Render karaoke MP4",self.render)]:
+        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Mở lại dự án đã xử lý",self.reopen),("Đổi tên dự án hiện tại",self.rename_project),("2. Nhập / chỉnh lời chuẩn và đồng bộ",self.lyrics_editor),("Mở thư mục dự án",self.open_folder),("3. Render karaoke MP4",self.render)]:
             b=ttk.Button(frame,text=title,command=fn); b.pack(fill="x",pady=5); self.buttons.append(b)
         ttk.Label(frame,textvariable=self.status,wraplength=720).pack(anchor="w",pady=12)
         self.progress=ttk.Progressbar(frame,mode="determinate",maximum=100)
@@ -175,6 +192,8 @@ class Studio:
                     self.log.insert("end",msg+"\n")
                     if int(self.log.index("end-1c").split(".")[0])>1500: self.log.delete("1.0","301.0")
                     self.log.see("end"); self.log.configure(state="disabled")
+                elif kind=="song_name":
+                    self.song_name.set(msg)
                 elif kind=="stage":
                     self.stage_name=msg; self.stage_started=time.monotonic()
                     self.status.set(msg); self.progress.stop(); self.progress.configure(mode="indeterminate",value=0); self.progress.start(12)
@@ -212,9 +231,12 @@ class Studio:
             link=youtube_url(link) if link else ""
         except ValueError as e:
             messagebox.showerror("Link YouTube",str(e)); return
-        self.project=ROOT/uuid.uuid4().hex; self.project.mkdir()
+        manual_name=self.song_name.get().strip()
+        initial_name=manual_name or ("YouTube "+link.split("=")[-1] if link else source.stem)
+        self.project=unique_project_path(ROOT,initial_name); self.project.mkdir()
         project=self.project
         def work():
+            nonlocal project
             if not shutil.which("ffmpeg"): raise RuntimeError("Chưa cài FFmpeg hoặc chưa thêm PATH.")
             self.stage("Kiểm tra môi trường và nguồn nhạc")
             actual=source
@@ -226,7 +248,18 @@ class Studio:
                     info=ydl.extract_info(link,download=True)
                 actual=project/"download.wav"
                 if not actual.is_file(): raise RuntimeError("Không lấy được âm thanh. Dùng file nguồn được cấp phép.")
-                (project/"source.json").write_text(json.dumps({"url":link,"title":info.get("title"),"channel":info.get("channel"),"id":info.get("id")},ensure_ascii=False,indent=2),encoding="utf-8")
+                title=manual_name or info.get("title") or initial_name
+                if not manual_name and safe_project_name(title)!=project.name:
+                    destination=unique_project_path(ROOT,title)
+                    project.rename(destination); project=destination
+                    self.project=project; self.log_path=project/"processing.log"
+                    actual=project/"download.wav"
+                (project/"source.json").write_text(json.dumps({"url":link,"title":info.get("title"),"song_name":title,"channel":info.get("channel"),"id":info.get("id")},ensure_ascii=False,indent=2),encoding="utf-8")
+            else:
+                title=manual_name or source.stem
+                (project/"source.json").write_text(json.dumps({"title":source.stem,"song_name":title},ensure_ascii=False,indent=2),encoding="utf-8")
+            self.events.put(("song_name",title))
+            self.emit("Thư mục dự án: "+str(project))
             self.stage("Chuẩn hóa âm thanh WAV")
             self.command(["ffmpeg","-y","-i",actual,"-vn","-ar","44100","-ac","2",project/"source.wav"])
             self.stage("Tách beat và giọng hát (Demucs CPU)")
@@ -255,16 +288,38 @@ class Studio:
         if not (p/"beat.wav").is_file() or not (p/"words.json").is_file():
             messagebox.showerror("Dự án","Thư mục phải chứa beat.wav và words.json."); return
         self.project=p
-        self.youtube.set(""); self.source.set(""); self.bg.set(""); self.rights.set(False)
+        self.youtube.set(""); self.source.set(""); self.bg.set(""); self.rights.set(False); self.song_name.set(p.name); self.log_path=p/"processing.log"
         try:
             meta=json.loads((p/"source.json").read_text(encoding="utf-8"))
             self.youtube.set(meta.get("url") or "")
+            self.song_name.set(meta.get("song_name") or meta.get("title") or p.name)
         except (OSError,ValueError,AttributeError): pass
         self.status.set("Đã mở dự án: "+str(p))
         self.progress.stop(); self.progress.configure(mode="determinate",value=0)
         self.progress_text.set("Sẵn sàng render — xác nhận quyền sử dụng trước.")
         self.elapsed.set("")
         self.log.configure(state="normal"); self.log.delete("1.0","end"); self.log.configure(state="disabled")
+    def rename_project(self):
+        if self.busy or not self.project:
+            messagebox.showinfo("Đổi tên","Mở dự án trước khi đổi tên."); return
+        old=self.project
+        name=simpledialog.askstring("Đổi tên dự án","Nhập tên bài hát:",initialvalue=self.song_name.get() or old.name,parent=self.root)
+        if not name or not name.strip(): return
+        name=name.strip()
+        try:
+            if safe_project_name(name)!=old.name:
+                new=unique_project_path(old.parent,name)
+                old.rename(new); self.project=new
+            self.log_path=self.project/"processing.log"
+            meta_path=self.project/"source.json"
+            try: meta=json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError,ValueError): meta={}
+            meta["song_name"]=name
+            meta_path.write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding="utf-8")
+            self.song_name.set(name)
+            self.status.set("Đã đổi tên: "+str(self.project))
+        except OSError as e:
+            messagebox.showerror("Đổi tên",str(e))
     def lyrics_editor(self):
         p=self.project
         if self.busy or not p or not (p/"beat.wav").is_file():
