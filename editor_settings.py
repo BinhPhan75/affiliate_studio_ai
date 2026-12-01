@@ -1,7 +1,7 @@
 """Shared local preview/export settings, no GUI or AI dependencies."""
 import json, math, os, uuid
 from pathlib import Path
-DEFAULT={"mode":"solid","path":"","vertical":False,"countdown":5,"font":"Arial","size":64,"active":"#FFDD00","inactive":"#FFFFFF","x":50,"y":85,"outline":4,"shadow":1,"brightness":100,"interlude":12,"tone":0}
+DEFAULT={"mode":"solid","path":"","vertical":False,"countdown":5,"font":"Arial","size":64,"auto_fit":False,"active":"#FFDD00","inactive":"#FFFFFF","x":50,"y":85,"outline":4,"shadow":1,"brightness":100,"interlude":12,"tone":0}
 VIDEO={".mp4",".mov",".mkv",".avi",".webm",".m4v"}
 IMAGE={".jpg",".jpeg",".png",".bmp",".webp"}
 def load_settings(project):
@@ -13,7 +13,8 @@ def load_settings(project):
     if s["mode"] not in ("solid","image","video","original"): raise ValueError("Chế độ nền không hợp lệ.")
     s["vertical"]=bool(s["vertical"])
     s["countdown"]=max(0,min(10,int(s["countdown"])))
-    s["size"]=max(24,min(100,int(s["size"])))
+    s["size"]=max(24,min(160,int(s["size"])))
+    s["auto_fit"]=bool(s["auto_fit"])
     s["font"]="".join(c for c in str(s["font"]) if c not in ",\r\n{}\\")[:80] or "Arial"
     for k,lo,hi in [("x",15,85),("y",25,95),("outline",0,12),("shadow",0,12),("brightness",20,150),("interlude",0,60),("tone",-6,6)]:
         s[k]=max(lo,min(hi,int(s[k])))
@@ -70,7 +71,8 @@ def lyric_schedule(words,settings):
     return [(g,starts[i],ends[i],shows[i],max(ends[i],min(ends[i]+400,shows[i+2])) if i+2<len(groups) else ends[i]+200,breaks[i]) for i,g in enumerate(groups)]
 
 def lyric_position(w,h,i,settings):
-    return round(w*settings["x"]/100),round(h*settings["y"]/100)-(100 if i%2==0 else 0)
+    gap=max(100,round(settings["size"]*1.35+2*settings["outline"]+settings["shadow"]))
+    return round(w*settings["x"]/100),round(h*settings["y"]/100)-(gap if i%2==0 else 0)
 
 def countdown_for(start,show,seconds):
     return [(max(a,show),b,n) for a,b,n in countdown_intervals(start/100,seconds) if b>show]
@@ -95,7 +97,8 @@ def export_text(words,folder):
     (p/"lyrics.srt").write_text("\n".join(srt)+"\n",encoding="utf-8")
 
 def uniform_font_size(words,settings,width):
-    """One conservative font size for every lyric line in the project."""
+    """Respect manual size; optionally fit all lyric lines to one shared size."""
+    if not settings.get("auto_fit",False): return int(settings["size"])
     import unicodedata
     def weight(text):
         total=0.0
