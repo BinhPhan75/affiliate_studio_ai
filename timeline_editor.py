@@ -4,7 +4,8 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QKeySequence, QShortcut, QPixmap
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QSplitter,QListWidget,QLabel,QPushButton,QComboBox,QDoubleSpinBox,QFileDialog,QMessageBox,QSlider,QInputDialog,QCheckBox)
-from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput
+from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput,QVideoSink
+from editor_settings import load_settings,save_settings,background,VIDEO,IMAGE
 
 def read_peaks(path, bins=2400):
     with wave.open(str(path),"rb") as f:
@@ -59,6 +60,50 @@ class Timeline(QWidget):
             if abs(d)<0.015: return
             self.edited.emit(i,a+d if mode!="end" else a,b+d if mode!="start" else b)
 
+class Preview(QWidget):
+    def __init__(self,e):
+        super().__init__(); self.e=e; self.image=QPixmap(); self.setMinimumHeight(180)
+    def paintEvent(self,event):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QFont
+        p=QPainter(self); p.fillRect(self.rect(),QColor("#10151c"))
+        e=self.e; ratio=9/16 if e.settings["vertical"] else 16/9
+        w=min(self.width(),self.height()*ratio); h=w/ratio
+        x=(self.width()-w)/2; y=(self.height()-h)/2
+        area=QRectF(x,y,w,h); p.fillRect(area,QColor("#172338")); p.setClipRect(area)
+        if not self.image.isNull():
+            src=self.image.scaled(round(w),round(h),Qt.AspectRatioMode.KeepAspectRatioByExpanding,Qt.TransformationMode.SmoothTransformation)
+            p.drawPixmap(round(x+(w-src.width())/2),round(y+(h-src.height())/2),src)
+        t=e.player.position()/1000
+        groups=[]
+        for word in e.words:
+            if not groups or groups[-1][-1].get("line")!=word.get("line") or (word.get("line") is None and (len(groups[-1])>=8 or word["start"]-groups[-1][-1]["end"]>1.5)): groups.append([])
+            groups[-1].append(word)
+        starts=[g[0]["start"] for g in groups]; ends=[g[-1]["end"] for g in groups]; shows=[]
+        for i,start in enumerate(starts):
+            show=max(0,start-max(4,e.settings["countdown"]))
+            if i: show=min(show,starts[i-1])
+            if i>=2: show=max(show,ends[i-2])
+            shows.append(show)
+        scale=w/(1080 if e.settings["vertical"] else 1920)
+        for i,g in enumerate(groups):
+            hold=max(ends[i],min(ends[i]+4,shows[i+2])) if i+2<len(groups) else ends[i]+2
+            if not shows[i]<=t<hold: continue
+            plain=" ".join(v["word"].strip() for v in g)
+            fs=min(e.settings["size"],max(18,int(((1080 if e.settings["vertical"] else 1920)-160)/(max(1,len(plain))*.72))))
+            f=QFont(e.settings["font"]); f.setBold(True); f.setPixelSize(max(8,round(fs*scale))); p.setFont(f)
+            fm=p.fontMetrics(); xx=x+(w-fm.horizontalAdvance(plain))/2; yy=y+h-(245 if i%2==0 else 145)*scale
+            for word in g:
+                text=word["word"].strip(); tw=fm.horizontalAdvance(text)
+                p.setPen(QColor("#101010")); p.drawText(round(xx+1),round(yy+1),text)
+                p.setPen(QColor(e.settings["inactive"])); p.drawText(round(xx),round(yy),text)
+                fraction=max(0,min(1,(t-word["start"])/max(.01,word["end"]-word["start"])))
+                if fraction:
+                    p.save(); p.setClipRect(QRectF(xx,yy-fm.ascent(),tw*fraction,fm.height()),Qt.ClipOperation.IntersectClip); p.setPen(QColor(e.settings["active"])); p.drawText(round(xx),round(yy),text); p.restore()
+                xx+=tw+fm.horizontalAdvance(" ")
+        if starts and 0<starts[0]-t<=e.settings["countdown"]:
+            f=QFont(e.settings["font"]); f.setBold(True); f.setPixelSize(max(16,round(64*scale))); p.setFont(f); p.setPen(QColor(e.settings["active"]))
+            p.drawText(QRectF(x,y+h-420*scale,w,90*scale),Qt.AlignmentFlag.AlignCenter,str(math.ceil(starts[0]-t)))
 class Editor(QMainWindow):
     def __init__(self,project):
         super().__init__()
@@ -68,9 +113,11 @@ class Editor(QMainWindow):
         self.total=duration(self.p/"beat.wav")
         self.words,_=normalize_words(json.loads(raw.read_text(encoding="utf-8-sig")),self.total)
         self.history=[]; self.future=[]; self.dirty=False; self.index=0; self.left=0.; self.span=min(20.,self.total); self.updating=False
-        self.peaks=[]; self.vocal_peaks=[]
-        self.setWindowTitle("Karaoke AI Studio V0.11 — "+self.p.name); self.resize(1300,820)
+        self.peaks=[]; self.vocal_peaks=[]; self.settings=load_settings(self.p); self.video_path=None
+        self.setWindowTitle("Karaoke AI Studio V0.12 — "+self.p.name); self.resize(1300,820)
         self.player=QMediaPlayer(self); self.audio=QAudioOutput(self); self.player.setAudioOutput(self.audio)
+        self.video=QMediaPlayer(self); self.sink=QVideoSink(self); self.video.setVideoSink(self.sink); self.sink.videoFrameChanged.connect(self.video_frame)
+        self.video.errorOccurred.connect(lambda *a:self.statusBar().showMessage("Lỗi video nền: "+self.video.errorString()))
         central=QWidget(); self.setCentralWidget(central); layout=QVBoxLayout(central)
         toolbar=QHBoxLayout(); layout.addLayout(toolbar)
         def button(row,text,fn):
@@ -81,7 +128,7 @@ class Editor(QMainWindow):
         split=QSplitter(); layout.addWidget(split,3)
         self.lst=QListWidget(); split.addWidget(self.lst); self.lst.currentRowChanged.connect(lambda i:self.select(i,True))
         mid=QWidget(); ml=QVBoxLayout(mid); split.addWidget(mid)
-        self.preview=QLabel(); self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter); self.preview.setWordWrap(True); self.preview.setStyleSheet("background:#172338;font-size:24px;padding:18px"); ml.addWidget(self.preview,1)
+        self.preview=Preview(self); ml.addWidget(self.preview,1)
         controls=QHBoxLayout(); ml.addLayout(controls); button(controls,"Phát / dừng",self.toggle); button(controls,"Nghe đoạn đã chọn",self.listen)
         self.time_label=QLabel("0.00s"); controls.addWidget(self.time_label)
         self.audio_select=QComboBox(); self.audio_select.addItems(["Nhạc gốc","Vocal","Beat"]); controls.addWidget(self.audio_select); self.audio_select.currentIndexChanged.connect(self.change_audio)
@@ -94,7 +141,16 @@ class Editor(QMainWindow):
         self.warning=QLabel(); self.warning.setWordWrap(True); rl.addWidget(self.warning)
         rl.addWidget(QLabel("Kéo giữa khối chữ để dịch; kéo cạnh để chỉnh độ dài."))
         self.record=QCheckBox("Ghi nhịp bằng Space (mốc bắt đầu)"); rl.addWidget(self.record)
-        rl.addStretch(); split.setSizes([270,720,270])
+        rl.addWidget(QLabel("THIẾT KẾ KARAOKE"))
+        self.mode=QComboBox(); self.mode.addItems(["Nền trơn","Ảnh nền","Video tải lên","Video gốc"]); self.mode.setCurrentIndex(["solid","image","video","original"].index(self.settings["mode"])); rl.addWidget(self.mode)
+        self.mode.currentIndexChanged.connect(self.set_mode)
+        button(rl,"Chọn ảnh / video nền",self.choose_background)
+        button(rl,"Import video gốc",self.import_original)
+        self.ratio=QCheckBox("Video dọc 9:16"); self.ratio.setChecked(self.settings["vertical"]); rl.addWidget(self.ratio); self.ratio.toggled.connect(lambda v:self.setting("vertical",v))
+        for label,k,lo,hi in [("Đếm ngược (giây)","countdown",0,10),("Cỡ chữ","size",24,100)]:
+            rl.addWidget(QLabel(label)); spin=QDoubleSpinBox(); spin.setDecimals(0); spin.setRange(lo,hi); spin.setValue(self.settings[k]); spin.valueChanged.connect(lambda v,k=k:self.setting(k,int(v))); rl.addWidget(spin)
+        button(rl,"Font chữ",self.choose_font); button(rl,"Màu đang hát",lambda:self.choose_color("active")); button(rl,"Màu chưa hát",lambda:self.choose_color("inactive"))
+        rl.addStretch(); split.setSizes([250,690,300])
         nav=QHBoxLayout(); layout.addLayout(nav)
         button(nav,"− Thu nhỏ",lambda:self.zoom(1.5)); button(nav,"+ Phóng to",lambda:self.zoom(1/1.5))
         self.scroll=QSlider(Qt.Orientation.Horizontal); self.scroll.setRange(0,max(0,round((self.total-self.span)*100))); nav.addWidget(self.scroll,1)
@@ -106,7 +162,51 @@ class Editor(QMainWindow):
         for key,fn in [("Space",self.space),("Ctrl+S",self.save),("Ctrl+Z",self.undo),("Ctrl+Y",self.redo)]:
             QShortcut(QKeySequence(key),self,activated=fn)
         self.refresh(); self.select(0); self.change_audio(0)
+        self.apply_background(); self.player.playbackStateChanged.connect(self.sync_video_state)
         QTimer.singleShot(100,self.load_peaks)
+    def setting(self,k,v):
+        self.settings[k]=v; self.dirty=True; self.preview.update()
+    def set_mode(self,i):
+        self.setting("mode",["solid","image","video","original"][i]); self.apply_background()
+    def choose_background(self):
+        f,_=QFileDialog.getOpenFileName(self,"Chọn nền","","Media (*.jpg *.jpeg *.png *.bmp *.webp *.mp4 *.mov *.mkv *.avi *.webm *.m4v)")
+        if not f: return
+        self.settings["path"]=f; self.mode.setCurrentIndex(2 if Path(f).suffix.lower() in VIDEO else 1); self.dirty=True; self.apply_background()
+    def import_original(self):
+        f,_=QFileDialog.getOpenFileName(self,"Chọn video gốc có quyền sử dụng","","Video (*.mp4 *.mov *.mkv *.avi *.webm *.m4v)")
+        if not f: return
+        # Keep an explicit path, without overwriting existing source files.
+        self.settings["path"]=f; self.mode.setCurrentIndex(2); self.dirty=True; self.apply_background()
+        self.statusBar().showMessage("Đã dùng file video gốc đã chọn làm nền; âm thanh video bị bỏ qua.")
+    def choose_font(self):
+        from PySide6.QtWidgets import QFontDialog
+        from PySide6.QtGui import QFont
+        font,ok=QFontDialog.getFont(QFont(self.settings["font"]),self)
+        if ok: self.setting("font",font.family())
+    def choose_color(self,k):
+        from PySide6.QtWidgets import QColorDialog
+        c=QColorDialog.getColor(QColor(self.settings[k]),self)
+        if c.isValid(): self.setting(k,c.name())
+    def apply_background(self):
+        self.video.stop(); self.video.setSource(QUrl()); self.video_path=None; self.preview.image=QPixmap()
+        try:
+            f=background(self.p,self.settings)
+            if f and f.suffix.lower() in VIDEO:
+                self.video_path=f; self.video.setSource(QUrl.fromLocalFile(str(f))); self.sync_video_state(self.player.playbackState())
+            elif f: self.preview.image=QPixmap(str(f))
+        except (ValueError,OSError) as e: self.statusBar().showMessage(str(e))
+        self.preview.update()
+    def video_frame(self,frame):
+        if self.video_path and frame.isValid():
+            self.preview.image=QPixmap.fromImage(frame.toImage()); self.preview.update()
+    def video_target(self):
+        t=self.player.position(); d=self.video.duration()
+        return (t%d if self.settings["mode"]=="video" else min(t,max(0,d-1))) if d>0 else t
+    def sync_video_state(self,state):
+        if not self.video_path: return
+        self.video.setPosition(self.video_target())
+        if state==QMediaPlayer.PlaybackState.PlayingState: self.video.play()
+        else: self.video.pause()
     def load_peaks(self):
         for attr,path in [("peaks",self.p/"source.wav"),("vocal_peaks",self.p/"htdemucs/source/vocals.wav")]:
             try: setattr(self,attr,read_peaks(path))
@@ -141,15 +241,17 @@ class Editor(QMainWindow):
         if self.future: self.history.append(copy.deepcopy(self.words)); self.words=self.future.pop(); self.dirty=True; self.refresh(); self.select(self.index); self.tick(self.player.position())
     def save(self):
         try:
+            background(self.p,self.settings)
             if self.src.exists(): shutil.copyfile(self.src,self.p/("words.reference.timeline_"+uuid.uuid4().hex+".json"))
             tmp=self.src.with_suffix(".tmp"); tmp.write_text(json.dumps(self.words,ensure_ascii=False,indent=2),encoding="utf-8"); os.replace(tmp,self.src)
+            save_settings(self.p,self.settings)
             self.dirty=False; self.statusBar().showMessage("Đã lưu. Tạo lại preview MP4 trong cửa sổ xử lý AI trước khi xuất.")
-        except OSError as e: QMessageBox.critical(self,"Lưu",str(e))
+        except (OSError,ValueError) as e: QMessageBox.critical(self,"Lưu",str(e))
     def closeEvent(self,event):
         if self.dirty:
             answer=QMessageBox.question(self,"Thoát","Thoát và bỏ thay đổi chưa lưu?")
             if answer!=QMessageBox.StandardButton.Yes: event.ignore(); return
-        self.player.stop(); event.accept()
+        self.player.stop(); self.video.stop(); event.accept()
     def change_audio(self,i):
         path=[self.p/"source.wav",self.p/"htdemucs/source/vocals.wav",self.p/"beat.wav"][i]
         if not path.exists(): self.statusBar().showMessage("Thiếu file âm thanh."); return
@@ -165,7 +267,10 @@ class Editor(QMainWindow):
         if self.words[i]["start"]==round(t,2) and i+1<len(self.words): self.select(i+1)
     def listen(self):
         w=self.words[self.index]; self.seek(max(0,w["start"]-1)); self.stop_at=min(self.total,w["end"]+1); self.player.play()
-    def seek(self,t): self.player.setPosition(round(t*1000)); self.ensure_visible(t); self.tick(round(t*1000))
+    def seek(self,t):
+        self.player.setPosition(round(t*1000)); self.ensure_visible(t)
+        if self.video_path: self.video.setPosition(self.video_target())
+        self.tick(round(t*1000))
     def ensure_visible(self,t):
         if not self.left<=t<=self.left+self.span: self.scroll.setValue(round(max(0,min(self.total-self.span,t-self.span/4))*100))
     def scroll_changed(self,v): self.left=v/100; self.timeline.update()
@@ -175,16 +280,11 @@ class Editor(QMainWindow):
         from html import escape
         t=ms/1000; self.time_label.setText(f"{t:.2f} / {self.total:.2f}s")
         if self.stop_at is not None and t>=self.stop_at: self.player.pause(); self.stop_at=None
-        groups=[]
-        for w in self.words:
-            if not groups or groups[-1][-1].get("line")!=w.get("line") or (w.get("line") is None and len(groups[-1])>=8): groups.append([])
-            groups[-1].append(w)
-        active=next((i for i,g in enumerate(groups) if g[-1]["end"]+1>=t),len(groups)-1)
-        lines=[]
-        for g in groups[max(0,active):active+2]:
-            if g[0]["start"]-4>t and not lines: continue
-            lines.append(" ".join('<span style="color:'+("#ffdc00" if t>=w["start"] else "#ffffff")+'">'+escape(w["word"])+'</span>' for w in g))
-        self.preview.setText("<br>".join(lines) or "♪")
+        if self.video_path:
+            target=self.video_target()
+            if abs(self.video.position()-target)>350: self.video.setPosition(target)
+            if self.settings["mode"]=="video" and self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState and self.video.playbackState()!=QMediaPlayer.PlaybackState.PlayingState: self.video.play()
+        self.preview.update()
         self.ensure_visible(t); self.timeline.update()
 
 if __name__=="__main__":
