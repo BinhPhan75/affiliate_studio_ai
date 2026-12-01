@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt, QUrl, QTimer, Signal, QItemSelectionModel, QProce
 from PySide6.QtGui import QColor, QPainter, QPen, QKeySequence, QShortcut, QPixmap, QPainterPath
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QSplitter,QListWidget,QLabel,QPushButton,QComboBox,QDoubleSpinBox,QFileDialog,QMessageBox,QSlider,QInputDialog,QCheckBox,QTabWidget,QScrollArea,QAbstractItemView,QSizePolicy)
 from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput,QVideoSink
-from editor_settings import load_settings,save_settings,background,VIDEO,IMAGE,lyric_schedule,lyric_position,countdown_for,export_text,actual_font_size,countdown_y, audio_filter
+from editor_settings import load_settings,save_settings,background,VIDEO,IMAGE,lyric_schedule,lyric_position,countdown_for,export_text,actual_font_size,countdown_y, audio_filter, display_groups
 from project_library import read_presets, save_preset, atomic_json, STYLE_KEYS
 
 def read_peaks(path, bins=2400):
@@ -42,10 +42,11 @@ class Timeline(QWidget):
         if e.video_path:
             p.fillRect(max(96,int(self.x(0))),24,max(0,min(self.width(),int(self.x(e.total)))-max(96,int(self.x(0)))),20,QColor("#345366"))
         selected=set(e.selected_ids())
+        rows={id(word):i%2 for i,g in enumerate(display_groups(e.words,e.settings)) for word in g}
         for i,w in enumerate(e.words):
             x=int(self.x(w["start"])); right=int(self.x(w["end"]))
             if right<0 or x>self.width(): continue
-            y=160+30*(int(w.get("line") or 0)%2)
+            y=160+30*rows.get(id(w),0)
             p.fillRect(x,y,max(2,right-x),26,QColor("#23966b" if i in selected else "#85533b" if e.bad(w) else "#394957"))
             p.setPen(QColor("#ffffff")); p.drawText(x+3,y+17,w["word"] if right-x>12 else "")
         p.fillRect(0,20,94,self.height()-20,QColor("#20262e"))
@@ -55,7 +56,8 @@ class Timeline(QWidget):
     def mousePressEvent(self,event):
         x=event.position().x(); y=event.position().y()
         if y>=160:
-            matches=[(i,w) for i,w in enumerate(self.e.words) if 160+30*(int(w.get("line") or 0)%2)<=y<186+30*(int(w.get("line") or 0)%2) and self.x(w["start"])-4<=x<=self.x(w["end"])+4]
+            rows={id(word):i%2 for i,g in enumerate(display_groups(self.e.words,self.e.settings)) for word in g}
+            matches=[(i,w) for i,w in enumerate(self.e.words) if 160+30*rows.get(id(w),0)<=y<186+30*rows.get(id(w),0) and self.x(w["start"])-4<=x<=self.x(w["end"])+4]
             if matches:
                 i,w=min(matches,key=lambda pair:abs(self.x(pair[1]["start"])-x))
                 mode="start" if abs(x-self.x(w["start"]))<=6 else "end" if abs(x-self.x(w["end"]))<=6 else "move"
@@ -93,7 +95,7 @@ class Preview(QWidget):
             if show<=t<hold:
                 plain=" ".join(v["word"].strip() for v in g)
                 f=QFont(e.settings["font"]); f.setBold(True); f.setPixelSize(max(8,round(fs*scale))); p.setFont(f)
-                fm=p.fontMetrics(); xx=x+px*scale-fm.horizontalAdvance(plain)/2; yy=y+py*scale-fm.descent()
+                fm=p.fontMetrics(); total_width=sum(fm.horizontalAdvance(v["word"].strip()) for v in g)+max(0,len(g)-1)*fm.horizontalAdvance(" "); xx=x+px*scale-total_width/2; yy=y+py*scale-fm.descent()
                 for word in g:
                     text=word["word"].strip(); tw=fm.horizontalAdvance(text)
                     shape=QPainterPath(); shape.addText(xx,yy,f,text)
@@ -132,7 +134,7 @@ class Editor(QMainWindow):
         self.words,_=normalize_words(json.loads(raw.read_text(encoding="utf-8-sig")),self.total)
         self.history=[]; self.future=[]; self.dirty=False; self.index=0; self.left=0.; self.span=min(20.,self.total); self.updating=False; self.loop_range=None; self.tap_marks=[]; self.tap_ids=[]; self.export_process=None
         self.peaks=[]; self.vocal_peaks=[]; self.beat_peaks=[]; self.tone_process=None; self.tone_file=None; self.settings=load_settings(self.p); self.video_path=None
-        self.setWindowTitle("Karaoke AI Studio V0.15.5 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
+        self.setWindowTitle("Karaoke AI Studio V0.15.6 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
         self.player=QMediaPlayer(self); self.audio=QAudioOutput(self); self.player.setAudioOutput(self.audio)
         self.video=QMediaPlayer(self); self.sink=QVideoSink(self); self.video.setVideoSink(self.sink); self.sink.videoFrameChanged.connect(self.video_frame)
         self.video.errorOccurred.connect(lambda *a:self.statusBar().showMessage("Lỗi video nền: "+self.video.errorString()))
@@ -179,15 +181,15 @@ class Editor(QMainWindow):
         button(rl,"Import video gốc",self.import_original)
         self.ratio=QCheckBox("Video dọc 9:16"); self.ratio.setChecked(self.settings["vertical"]); rl.addWidget(self.ratio); self.ratio.toggled.connect(lambda v:self.setting("vertical",v))
         self.style_spins={}
-        for label,k,lo,hi in [("Đếm ngược (giây)","countdown",0,10),("Cỡ chữ","size",24,160),("Vị trí ngang (%)","x",15,85),("Vị trí dọc (%)","y",25,95),("Viền chữ","outline",0,12),("Bóng chữ","shadow",0,12),("Độ sáng nền (%)","brightness",20,150),("Nhạc dạo tối thiểu (0 = tắt)","interlude",0,60),("Đổi tone khi xuất (bán âm)","tone",-6,6)]:
+        for label,k,lo,hi in [("Đếm ngược (giây)","countdown",0,10),("Cỡ chữ","size",24,160),("Căn giữa ngang (%)","x",50,50),("Vị trí dọc (%)","y",25,95),("Viền chữ","outline",0,12),("Bóng chữ","shadow",0,12),("Độ sáng nền (%)","brightness",20,150),("Nhạc dạo tối thiểu (0 = tắt)","interlude",0,60),("Đổi tone khi xuất (bán âm)","tone",-6,6)]:
             rl.addWidget(QLabel(label)); spin=QDoubleSpinBox(); spin.setDecimals(0); spin.setRange(lo,hi); spin.setValue(self.settings[k]); spin.valueChanged.connect(lambda v,k=k:self.setting(k,int(v))); rl.addWidget(spin)
             self.style_spins[k]=spin
             if k=="size": self.size_spin=spin
-        self.fit_check=QCheckBox("Tự thu nhỏ để vừa khung hình"); self.fit_check.setChecked(self.settings["auto_fit"]); rl.addWidget(self.fit_check); self.fit_check.toggled.connect(lambda v:self.setting("auto_fit",v))
+        self.fit_check=QCheckBox("Tự thu nhỏ nếu một chữ quá dài"); self.fit_check.setChecked(self.settings["auto_fit"]); rl.addWidget(self.fit_check); self.fit_check.toggled.connect(lambda v:self.setting("auto_fit",v))
         self.size_label=QLabel(); self.size_label.setWordWrap(True); rl.addWidget(self.size_label); self.update_size_label()
         self.font_label=QLabel("Font hiện tại: "+self.settings["font"]); self.font_label.setWordWrap(True); rl.addWidget(self.font_label)
         button(rl,"Chọn font chữ…",self.choose_font); button(rl,"Màu đang hát",lambda:self.choose_color("active")); button(rl,"Màu chưa hát",lambda:self.choose_color("inactive"))
-        hint=QLabel("Kéo trực tiếp trên khung preview để dịch cả hai dòng. Tone áp dụng khi xuất MP4."); hint.setWordWrap(True); rl.addWidget(hint)
+        hint=QLabel("Lời luôn căn giữa; kéo preview để chỉnh vị trí dọc. Tone áp dụng khi xuất MP4."); hint.setWordWrap(True); rl.addWidget(hint)
         rl.addStretch()
         rl=tab("Mẫu")
         for name,font,size,active,inactive in [("Vàng cổ điển","Arial",64,"#FFDD00","#FFFFFF"),("Xanh hiện đại","Arial",70,"#34D399","#FFFFFF"),("Song ca hồng","Arial",68,"#FF83BC","#FFFFFF"),("Chữ lớn dễ đọc","Arial",88,"#FFE45E","#FFFFFF")]:
@@ -230,8 +232,9 @@ class Editor(QMainWindow):
     def update_size_label(self):
         width=1080 if self.settings["vertical"] else 1920
         actual=actual_font_size(self.words,self.settings,width)
-        self.size_label.setText(f"Cỡ yêu cầu: {self.settings['size']} | Cỡ thực tế: {actual}"+(" (tự vừa khung)" if self.settings["auto_fit"] else " (cố định; câu dài có thể bị cắt)"))
+        self.size_label.setText(f"Cỡ yêu cầu: {self.settings['size']} | Cỡ thực tế: {actual}"+(" (tự vừa khung)" if self.settings["auto_fit"] else " (cố định; tự chia dòng)"))
     def sync_style_controls(self):
+        self.settings["x"]=50
         for k,spin in self.style_spins.items():
             spin.blockSignals(True); spin.setValue(self.settings[k]); spin.blockSignals(False)
         self.ratio.blockSignals(True); self.ratio.setChecked(self.settings["vertical"]); self.ratio.blockSignals(False)
@@ -255,7 +258,7 @@ class Editor(QMainWindow):
                 self.settings.update({k:v for k,v in data[name].items() if k in STYLE_KEYS}); self.sync_style_controls(); self.dirty=True
         except (OSError,ValueError) as e: QMessageBox.warning(self,"Mẫu",str(e))
     def set_position(self,x,y):
-        for k,value in (("x",max(15,min(85,x))),("y",max(25,min(95,y)))):
+        for k,value in (("x",50),("y",max(25,min(95,y)))):
             self.setting(k,value); self.style_spins[k].blockSignals(True); self.style_spins[k].setValue(value); self.style_spins[k].blockSignals(False)
     def export_subtitles(self):
         try:
