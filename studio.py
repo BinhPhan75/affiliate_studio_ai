@@ -2,7 +2,7 @@
 import json, shutil, subprocess, sys, threading, queue, uuid, re, os, wave, traceback, time, math
 from urllib.parse import urlparse, parse_qs
 from pathlib import Path
-from editor_settings import load_settings, background, countdown_intervals, ass_color, VIDEO, lyric_schedule, lyric_position, countdown_for, audio_filter, export_text, uniform_font_size
+from editor_settings import save_settings, load_settings, background, countdown_intervals, ass_color, VIDEO, lyric_schedule, lyric_position, countdown_for, audio_filter, export_text, uniform_font_size
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from lyrics_align import align_text, timed_words
@@ -175,8 +175,8 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.15"); root.geometry("900x810"); root.minsize(760,650)
-        self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
+        self.root=root; root.title("Karaoke AI Studio — Local V0.15.1"); root.geometry("900x810"); root.minsize(760,650)
+        self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar(); self.youtube_video=tk.BooleanVar(value=False)
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
         frame=ttk.Frame(root,padding=20); frame.pack(fill="both",expand=True)
@@ -184,6 +184,7 @@ class Studio:
         ttk.Label(frame,text="Link YouTube (ưu tiên nếu đã nhập)").pack(anchor="w",pady=(12,0))
         ttk.Entry(frame,textvariable=self.youtube).pack(fill="x")
         ttk.Label(frame,text="Chỉ tải khi chủ sở hữu và điều khoản nền tảng cho phép. Nếu không, dùng file được cấp phép.",wraplength=720).pack(anchor="w")
+        ttk.Checkbutton(frame,text="Lấy video YouTube gốc làm nền karaoke",variable=self.youtube_video).pack(anchor="w")
         ttk.Label(frame,text="Tên bài hát / dự án (để trống: lấy tiêu đề nguồn)").pack(anchor="w",pady=(8,0))
         ttk.Entry(frame,textvariable=self.song_name).pack(fill="x")
         for label,var,types in [("Nhạc nguồn",self.source,[("Media","*.mp3 *.wav *.m4a *.mp4 *.flac *.mov *.mkv *.webm")]),("Hình nền (tùy chọn)",self.bg,[("Image","*.jpg *.jpeg *.png")])]:
@@ -194,8 +195,8 @@ class Studio:
         ttk.Checkbutton(frame,text="Tôi có quyền xử lý nhạc, lời và hình nền",variable=self.rights).pack(anchor="w",pady=10)
         ttk.Checkbutton(frame,text="Video dọc 9:16 (bỏ chọn: 16:9)",variable=self.vertical).pack(anchor="w")
         self.buttons=[]
-        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Thư viện dự án / xuất hàng loạt",self.library),("Mở lại dự án đã xử lý",self.reopen),("Đổi tên dự án hiện tại",self.rename_project),("2. Nhập / chỉnh lời chuẩn và đồng bộ",self.lyrics_editor),("Nghe nhạc gốc",self.listen_original),("Mở thư mục dự án",self.open_folder),("Chỉnh thời gian từng chữ / toàn bài",self.timing_editor),("Mở Studio timeline (Qt)",self.open_timeline),("3. Tạo bản kiểm tra có giọng ca sĩ",lambda:self.render(preview=True)),("Mở video kiểm tra",self.open_preview),("4. Duyệt nhịp và xuất karaoke MP4",self.render)]:
-            b=ttk.Button(frame,text=title,command=fn); b.pack(fill="x",pady=5); self.buttons.append(b)
+        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Thư viện dự án / xuất hàng loạt",self.library),("Mở lại dự án đã xử lý",self.reopen),("Đổi tên dự án hiện tại",self.rename_project),("2. Nhập / chỉnh lời chuẩn và đồng bộ",self.lyrics_editor),("Lấy video gốc cho dự án đã xử lý",self.fetch_original_video),("Nghe nhạc gốc",self.listen_original),("Mở thư mục dự án",self.open_folder),("Chỉnh thời gian từng chữ / toàn bài",self.timing_editor),("Mở Studio timeline (Qt)",self.open_timeline),("3. Tạo bản kiểm tra có giọng ca sĩ",lambda:self.render(preview=True)),("Mở video kiểm tra",self.open_preview),("4. Duyệt nhịp và xuất karaoke MP4",self.render)]:
+            b=ttk.Button(frame,text=title,command=fn); b.pack(fill="x",pady=2); self.buttons.append(b)
         ttk.Label(frame,textvariable=self.status,wraplength=720).pack(anchor="w",pady=12)
         self.progress=ttk.Progressbar(frame,mode="determinate",maximum=100)
         self.progress.pack(fill="x")
@@ -307,6 +308,7 @@ class Studio:
             link=youtube_url(link) if link else ""
         except ValueError as e:
             messagebox.showerror("Link YouTube",str(e)); return
+        use_video=self.youtube_video.get(); vertical=self.vertical.get()
         manual_name=self.song_name.get().strip()
         initial_name=manual_name or ("YouTube "+link.split("=")[-1] if link else source.stem)
         self.project=unique_project_path(ROOT,initial_name); self.project.mkdir()
@@ -317,19 +319,26 @@ class Studio:
             self.stage("Kiểm tra môi trường và nguồn nhạc")
             actual=source
             if link:
-                self.stage("Tải âm thanh YouTube")
+                self.stage("Tải video và âm thanh YouTube" if use_video else "Tải âm thanh YouTube")
                 from yt_dlp import YoutubeDL
                 opts={"format":"bestaudio/best","noplaylist":True,"outtmpl":str(project/"download.%(ext)s"),"postprocessors":[{"key":"FFmpegExtractAudio","preferredcodec":"wav"}],"writeinfojson":False,"logger":DownloadLogger(self.emit),"progress_hooks":[self.download_hook],"quiet":True,"noprogress":True}
+                if use_video:
+                    opts.update(format="bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[height<=1080]",merge_output_format="mp4")
+                    opts.pop("postprocessors",None)
                 with YoutubeDL(opts) as ydl:
                     info=ydl.extract_info(link,download=True)
-                actual=project/"download.wav"
+                if use_video:
+                    candidates=[f for f in project.glob("download.*") if f.suffix.lower() in VIDEO]
+                    if len(candidates)!=1: raise RuntimeError("Không xác định được video nguồn.")
+                    actual=candidates[0]
+                else: actual=project/"download.wav"
                 if not actual.is_file(): raise RuntimeError("Không lấy được âm thanh. Dùng file nguồn được cấp phép.")
                 title=manual_name or info.get("title") or initial_name
                 if not manual_name and safe_project_name(title)!=project.name:
                     destination=unique_project_path(ROOT,title)
                     project.rename(destination); project=destination
                     self.project=project; self.log_path=project/"processing.log"
-                    actual=project/"download.wav"
+                    actual=project/actual.name
                 (project/"source.json").write_text(json.dumps({"url":link,"title":info.get("title"),"song_name":title,"channel":info.get("channel"),"id":info.get("id")},ensure_ascii=False,indent=2),encoding="utf-8")
             else:
                 title=manual_name or source.stem
@@ -339,6 +348,8 @@ class Studio:
             if actual.suffix.lower() in VIDEO:
                 self.stage("Lưu hình ảnh video nguồn")
                 self.command(["ffmpeg","-y","-i",actual,"-map","0:v:0","-an","-c:v","copy",project/"source_video.mkv"])
+            if use_video and (project/"source_video.mkv").is_file():
+                settings=load_settings(project); settings.update(mode="original",vertical=vertical); save_settings(project,settings)
             self.stage("Chuẩn hóa âm thanh WAV")
             self.command(["ffmpeg","-y","-i",actual,"-vn","-ar","44100","-ac","2",project/"source.wav"])
             self.stage("Tách beat và giọng hát (Demucs CPU)")
@@ -358,6 +369,45 @@ class Studio:
             self.stage("Lưu lời và thời gian chạy chữ")
             if not words: raise RuntimeError("Không nhận diện được lời; cần nhập words.json thủ công.")
             (project/"words.json").write_text(json.dumps(words,ensure_ascii=False,indent=2),encoding="utf-8")
+        self.task(work)
+    def fetch_original_video(self):
+        if self.busy: return
+        p=self.project
+        if not p or not (p/"source.wav").is_file():
+            return messagebox.showinfo("Video gốc","Mở dự án đã xử lý trước.")
+        if not self.rights.get():
+            return messagebox.showinfo("Video gốc","Xác nhận quyền sử dụng nhạc, lời và hình ảnh trước.")
+        try:
+            meta=json.loads((p/"source.json").read_text(encoding="utf-8"))
+            link=youtube_url(meta.get("url") or "")
+        except (OSError,ValueError,TypeError):
+            return messagebox.showerror("Video gốc","Không có link YouTube gốc đã lưu trong dự án. Hãy import video gốc trong timeline.")
+        if not messagebox.askyesno("Video gốc","Tải hình ảnh từ đúng nguồn YouTube đã lưu? Chỉ tiếp tục nếu được phép tải và sử dụng. Beat, vocal và timing hiện có không bị thay đổi."):
+            return
+        def work():
+            from yt_dlp import YoutubeDL
+            settings=load_settings(p)
+            existing=next((p/n for n in ("source_video.mkv","source_video.mp4","source_video.webm") if (p/n).is_file()),None)
+            if existing is None:
+                import tempfile
+                with tempfile.TemporaryDirectory(prefix="source_video_",dir=p) as folder:
+                    self.stage("Tải video gốc YouTube")
+                    opts={"format":"bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[height<=1080]","merge_output_format":"mp4","noplaylist":True,"outtmpl":str(Path(folder)/"download.%(ext)s"),"logger":DownloadLogger(self.emit),"progress_hooks":[self.download_hook],"quiet":True,"noprogress":True}
+                    with YoutubeDL(opts) as ydl: ydl.extract_info(link,download=True)
+                    candidates=[f for f in Path(folder).glob("download.*") if f.suffix.lower() in VIDEO]
+                    if len(candidates)!=1: raise RuntimeError("Không xác định được video tải về.")
+                    f=candidates[0]
+                    # Check source duration, but a matching duration is not proof of exact synchronization.
+                    audio_length=duration(p/"source.wav")
+                    probe=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(f)],capture_output=True,text=True,check=True)
+                    if abs(float(probe.stdout.strip())-audio_length)>2:
+                        raise ValueError("Video tải về lệch thời lượng so với nhạc đã xử lý trên 2 giây. Không tự động ghép.")
+                    tmp=Path(folder)/"source_video.mkv"
+                    self.command(["ffmpeg","-y","-i",f,"-map","0:v:0","-an","-c:v","copy",tmp])
+                    os.replace(tmp,p/"source_video.mkv")
+            settings.update(mode="original")
+            save_settings(p,settings)
+            self.emit("Đã chọn video gốc làm nền. Mở timeline để kiểm tra hình ảnh khớp nhạc trước khi xuất.")
         self.task(work)
     def library(self):
         if self.busy: return
@@ -397,7 +447,7 @@ class Studio:
         if not (p/"beat.wav").is_file() or not (p/"words.json").is_file():
             messagebox.showerror("Dự án","Thư mục phải chứa beat.wav và words.json."); return
         self.project=p
-        self.youtube.set(""); self.source.set(""); self.bg.set(""); self.rights.set(False); self.song_name.set(p.name); self.log_path=p/"processing.log"
+        self.youtube_video.set(False); self.youtube.set(""); self.source.set(""); self.bg.set(""); self.rights.set(False); self.song_name.set(p.name); self.log_path=p/"processing.log"
         try:
             meta=json.loads((p/"source.json").read_text(encoding="utf-8"))
             self.youtube.set(meta.get("url") or "")
