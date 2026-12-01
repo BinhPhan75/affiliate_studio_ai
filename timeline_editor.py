@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt, QUrl, QTimer, Signal, QItemSelectionModel, QProce
 from PySide6.QtGui import QColor, QPainter, QPen, QKeySequence, QShortcut, QPixmap, QPainterPath
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QSplitter,QListWidget,QLabel,QPushButton,QComboBox,QDoubleSpinBox,QFileDialog,QMessageBox,QSlider,QInputDialog,QCheckBox,QTabWidget,QScrollArea,QAbstractItemView,QSizePolicy)
 from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput,QVideoSink
-from editor_settings import load_settings,save_settings,background,VIDEO,IMAGE,lyric_schedule,lyric_position,countdown_for,export_text,uniform_font_size, audio_filter
+from editor_settings import load_settings,save_settings,background,VIDEO,IMAGE,lyric_schedule,lyric_position,countdown_for,export_text,actual_font_size,countdown_y, audio_filter
 from project_library import read_presets, save_preset, atomic_json, STYLE_KEYS
 
 def read_peaks(path, bins=2400):
@@ -87,9 +87,9 @@ class Preview(QWidget):
         t=round(e.player.position()/10)
         rw,rh=(1080,1920) if e.settings["vertical"] else (1920,1080)
         scale=w/rw
-        fs=uniform_font_size(e.words,e.settings,rw)
+        fs=actual_font_size(e.words,e.settings,rw)
         for i,(g,start,end,show,hold,restart) in enumerate(lyric_schedule(e.words,e.settings)):
-            px,py=lyric_position(rw,rh,i,e.settings)
+            px,py=lyric_position(rw,rh,i,e.settings,fs)
             if show<=t<hold:
                 plain=" ".join(v["word"].strip() for v in g)
                 f=QFont(e.settings["font"]); f.setBold(True); f.setPixelSize(max(8,round(fs*scale))); p.setFont(f)
@@ -110,7 +110,7 @@ class Preview(QWidget):
                 for ca,cb,count in countdown_for(start,show,e.settings["countdown"]):
                     if ca<=t<cb:
                         f=QFont(e.settings["font"]); f.setBold(True); f.setPixelSize(max(16,round(64*scale))); p.setFont(f); p.setPen(QColor(e.settings["active"]))
-                        cy=max(70,round(rh*e.settings["y"]/100)-205)
+                        cy=countdown_y(rh,e.settings,fs)
                         p.drawText(QRectF(x+px*scale-w/2,y+(cy-64)*scale,w,64*scale),Qt.AlignmentFlag.AlignCenter,str(count))
     def mousePressEvent(self,event):
         if event.button()==Qt.MouseButton.LeftButton and self.frame_area and self.frame_area.contains(event.position()):
@@ -229,7 +229,7 @@ class Editor(QMainWindow):
         except (OSError,ValueError,KeyError,TypeError) as e: QMessageBox.warning(self,"Khôi phục",str(e))
     def update_size_label(self):
         width=1080 if self.settings["vertical"] else 1920
-        actual=uniform_font_size(self.words,self.settings,width)
+        actual=actual_font_size(self.words,self.settings,width)
         self.size_label.setText(f"Cỡ yêu cầu: {self.settings['size']} | Cỡ thực tế: {actual}"+(" (tự vừa khung)" if self.settings["auto_fit"] else " (cố định; câu dài có thể bị cắt)"))
     def sync_style_controls(self):
         for k,spin in self.style_spins.items():
