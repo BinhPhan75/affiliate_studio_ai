@@ -2,7 +2,7 @@
 import json, shutil, subprocess, sys, threading, queue, uuid, re, os, wave, traceback, time, math
 from urllib.parse import urlparse, parse_qs
 from pathlib import Path
-from editor_settings import load_settings, background, countdown_intervals, ass_color, VIDEO, lyric_schedule, lyric_position, countdown_for, audio_filter, export_text
+from editor_settings import load_settings, background, countdown_intervals, ass_color, VIDEO, lyric_schedule, lyric_position, countdown_for, audio_filter, export_text, uniform_font_size
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from lyrics_align import align_text, timed_words
@@ -137,11 +137,11 @@ Style: Karaoke,{font},{size},{active},{inactive},&H00101010,&H80000000,-1,0,0,0,
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     rows=[]
+    fs=uniform_font_size(words,settings,w)
     for i,(group,start,end,show,hold,restart) in enumerate(lyric_schedule(words,settings)):
         x,y=lyric_position(w,h,i,settings)
         plain=" ".join(clean(x["word"]).strip() for x in group)
         # Conservative fit for long lines, keep the user's line intact.
-        fs=min(size,max(18,int((2*min(x,w-x)-80)/(max(1,len(plain))*0.72))))
         prefix=r"{\an2\pos("+str(x)+","+str(y)+r")\fs"+str(fs)+"}"
         if show<start:
             rows.append(f"Dialogue: 0,{ass_time(show/100)},{ass_time(start/100)},Karaoke,,0,0,0,,"+prefix+r"{\1c"+inactive+"}"+plain)
@@ -175,7 +175,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.14"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.14.1"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
