@@ -17,8 +17,26 @@ def ass_time(t):
     return f"{n//360000}:{n//6000%60:02}:{n//100%60:02}.{n%100:02}"
 def clean(s):
     return str(s).replace("{","(").replace("}",")").replace(chr(92),"/").replace("\n"," ")
-def make_ass(words, path, vertical):
+def group_words(words, vertical):
+    groups=[]; group=[]
+    limit=7 if vertical else 10
+    chars=28 if vertical else 52
+    for item in words:
+        text=clean(item["word"]).strip()
+        if not text: continue
+        gap=float(item["start"])-float(group[-1]["end"]) if group else 0
+        length=sum(len(clean(x["word"]).strip())+1 for x in group)
+        if group and (gap>=3.0 or length+len(text)>chars or len(group)>=limit or
+                      (len(group)>=6 and (gap>=1.2 or clean(group[-1]["word"]).strip().endswith((".", "!", "?", ","))))):
+            groups.append(group); group=[]
+        group.append(item)
+    if group: groups.append(group)
+    return groups
+
+def make_ass(words, path, vertical, lead=2.0, offset=0.0):
     w,h = (1080,1920) if vertical else (1920,1080)
+    font=54 if vertical else 64
+    margin=190 if vertical else 100
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {w}
@@ -26,25 +44,40 @@ PlayResY: {h}
 WrapStyle: 2
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Karaoke,Arial,64,&H0000FFFF,&H00FFFFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,4,1,2,70,70,150,1
+Style: Karaoke,Arial,{font},&H0000FFFF,&H00FFFFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,4,1,2,45,45,{margin},1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    rows=[]; group=[]
-    def flush():
-        if not group: return
-        start=float(group[0]["start"]); end=float(group[-1]["end"])
-        chunks=[]
-        for i,item in enumerate(group):
-            next_start=float(group[i+1]["start"]) if i+1<len(group) else end
-            dur=max(1,round((next_start-float(item["start"]))*100))
-            chunks.append("{"+chr(92)+"kf"+str(dur)+"}"+clean(item["word"]).strip())
-        rows.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Karaoke,,0,0,0,,"+" ".join(chunks))
+    adjusted=[]
     for item in words:
-        if group and (len(group)>= (5 if vertical else 8) or float(item["start"])-float(group[-1]["end"])>0.65):
-            flush(); group=[]
-        group.append(item)
-    flush()
+        start=float(item["start"])+offset; end=float(item["end"])+offset
+        if end<=0: continue
+        adjusted.append(dict(item,start=max(0,start),end=end))
+    groups=group_words(adjusted,vertical)
+    rows=[]
+    for i,group in enumerate(groups):
+        start=float(group[0]["start"]); end=float(group[-1]["end"])
+        mv=margin+(font+20 if i%2==0 else 0)
+        # Keep a lane free until its previous phrase has finished.
+        prior_end=float(groups[i-2][-1]["end"]) if i>=2 else 0
+        show=max(0,start-lead,prior_end)
+        plain=" ".join(clean(x["word"]).strip() for x in group)
+        def event(a,b,text):
+            if round(b*100)>round(a*100):
+                rows.append(f"Dialogue: 0,{ass_time(a)},{ass_time(b)},Karaoke,,0,0,{mv},,{text}")
+        # Static white preview; the karaoke clock starts only at the first sung word.
+        event(show,start,r"{\1c&HFFFFFF&}"+plain)
+        chunks=[]
+        for j,item in enumerate(group):
+            a=round(float(item["start"])*100)
+            b=round(float(item["end"])*100)
+            next_start=round(float(group[j+1]["start"])*100) if j+1<len(group) else b
+            duration=max(1,min(b,next_start)-a)
+            chunks.append(r"{\kf"+str(duration)+"}"+clean(item["word"]).strip())
+            pause=max(0,next_start-a-duration)
+            if pause: chunks.append(r"{\k"+str(pause)+"}\h")
+            elif j+1<len(group): chunks.append(" ")
+        event(start,end,"".join(chunks))
     path.write_text(header+"\n".join(rows)+"\n",encoding="utf-8-sig")
 
 def youtube_url(value):
@@ -63,7 +96,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.5"); root.geometry("780x760")
+        self.root=root; root.title("Karaoke AI Studio — Local V0.5"); root.geometry("780x800")
         self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.mode=tk.StringVar(value="image"); self.video=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.events=queue.Queue(); self.busy=False
@@ -88,8 +121,12 @@ class Studio:
         ttk.Button(row,text="Import video nền",command=choose_video).pack(side="right")
         ttk.Checkbutton(frame,text="Tôi có quyền xử lý nhạc, lời và hình nền",variable=self.rights).pack(anchor="w",pady=10)
         ttk.Checkbutton(frame,text="Video dọc 9:16 (bỏ chọn: 16:9)",variable=self.vertical).pack(anchor="w")
+        self.offset=tk.StringVar(value="0")
+        row=ttk.Frame(frame); row.pack(fill="x",pady=6)
+        ttk.Label(row,text="Chỉnh thời điểm lời (giây; + trễ, - sớm)").pack(side="left")
+        ttk.Entry(row,textvariable=self.offset,width=9).pack(side="left",padx=8)
         self.buttons=[]
-        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("2. Mở thư mục dự án / sửa words.json",self.open_folder),("3. Render karaoke MP4",self.render)]:
+        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("2. Mở thư mục dự án / sửa words.json",self.open_folder),("3. Render karaoke MP4",self.render),("4. Render bản kiểm tra (giọng gốc)",lambda:self.render(preview=True))]:
             b=ttk.Button(frame,text=title,command=fn); b.pack(fill="x",pady=5); self.buttons.append(b)
         ttk.Label(frame,textvariable=self.status,wraplength=720).pack(anchor="w",pady=12)
         root.after(150,self.poll)
@@ -152,7 +189,7 @@ class Studio:
     def open_folder(self):
         import os
         os.startfile(str(self.project or ROOT))
-    def render(self):
+    def render(self, preview=False):
         p=self.project; vertical=self.vertical.get(); bg=self.bg.get(); mode=self.mode.get(); video=self.video.get()
         if not p or not (p/"words.json").is_file() or not (p/"beat.wav").is_file() or not self.rights.get():
             messagebox.showerror("Kiểm tra","Cần xử lý bài hát và xác nhận quyền trước khi render."); return
@@ -160,6 +197,14 @@ class Studio:
             messagebox.showerror("Kiểm tra","Nguồn hiện tại không có video gốc. Hãy nhập nguồn video hoặc chọn video nền riêng."); return
         if mode=="video" and not Path(video).is_file():
             messagebox.showerror("Kiểm tra","Hãy chọn file video nền."); return
+        try:
+            import math
+            offset=float(self.offset.get().replace(",","."))
+            if not math.isfinite(offset) or abs(offset)>60: raise ValueError()
+        except ValueError:
+            messagebox.showerror("Kiểm tra","Nhập độ lệch từ -60 đến 60 giây."); return
+        if preview and not (p/"source.wav").is_file():
+            messagebox.showerror("Kiểm tra","Thiếu âm thanh gốc."); return
         def work():
             words=json.loads((p/"words.json").read_text(encoding="utf-8-sig"))
             previous=-1
@@ -168,7 +213,7 @@ class Studio:
                 if not 0<=a<b or a<previous: raise ValueError("Timestamp không hợp lệ hoặc sai thứ tự.")
                 previous=a
             if not words: raise ValueError("Lời bài hát trống.")
-            make_ass(words,p/"lyrics.ass",vertical)
+            make_ass(words,p/"lyrics.ass",vertical,offset=offset)
             w,h=(1080,1920) if vertical else (1920,1080)
             args=["ffmpeg","-y"]
             if mode in ("video","original"):
@@ -178,7 +223,7 @@ class Studio:
                 args+=["-i",str(visual)]
             elif bg: args+=["-loop","1","-framerate","30","-i",str(Path(bg).resolve())]
             else: args+=["-f","lavfi","-i",f"color=c=0x172338:s={w}x{h}:r=30"]
-            args+=["-i","beat.wav","-vf",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps=30,tpad=stop_mode=clone:stop_duration=1,ass=lyrics.ass","-map","0:v","-map","1:a","-c:v","libx264","-preset","fast","-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-shortest","-movflags","+faststart", f"karaoke_{mode}_{'vertical' if vertical else 'horizontal'}.mp4"]
+            args+=["-i","source.wav" if preview else "beat.wav","-vf",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps=30,tpad=stop_mode=clone:stop_duration=1,ass=lyrics.ass","-map","0:v","-map","1:a","-c:v","libx264","-preset","fast","-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-shortest","-movflags","+faststart", f"{'preview' if preview else 'karaoke'}_{mode}_{'vertical' if vertical else 'horizontal'}.mp4"]
             self.events.put(("status","Đang render video...")); run(args,cwd=p)
         self.task(work)
 if __name__=="__main__":
