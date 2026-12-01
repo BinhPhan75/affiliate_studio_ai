@@ -3,7 +3,7 @@ import sys, json, math, shutil, wave, array, copy, os, uuid
 from pathlib import Path
 from PySide6.QtCore import Qt, QUrl, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QKeySequence, QShortcut, QPixmap
-from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QSplitter,QListWidget,QLabel,QPushButton,QComboBox,QDoubleSpinBox,QFileDialog,QMessageBox,QSlider,QInputDialog,QCheckBox)
+from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QSplitter,QListWidget,QLabel,QPushButton,QComboBox,QDoubleSpinBox,QFileDialog,QMessageBox,QSlider,QInputDialog,QCheckBox,QTabWidget,QScrollArea,QAbstractItemView,QSizePolicy)
 from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput,QVideoSink
 from editor_settings import load_settings,save_settings,background,VIDEO,IMAGE
 
@@ -42,7 +42,7 @@ class Timeline(QWidget):
             x=int(self.x(w["start"])); right=int(self.x(w["end"]))
             if right<0 or x>self.width(): continue
             y=108+30*(int(w.get("line") or 0)%2)
-            p.fillRect(x,y,max(2,right-x),26,QColor("#23966b" if i==e.index else "#85533b" if e.bad(w) else "#394957"))
+            p.fillRect(x,y,max(2,right-x),26,QColor("#23966b" if i in e.selected_ids() else "#85533b" if e.bad(w) else "#394957"))
             p.setPen(QColor("#ffffff")); p.drawText(x+3,y+17,w["word"] if right-x>12 else "")
         p.setPen(QPen(QColor("#52efac"),2)); x=int(self.x(e.player.position()/1000)); p.drawLine(x,20,x,self.height())
     def mousePressEvent(self,event):
@@ -112,27 +112,33 @@ class Editor(QMainWindow):
         raw=self.src if self.src.exists() else self.p/"words.json"
         self.total=duration(self.p/"beat.wav")
         self.words,_=normalize_words(json.loads(raw.read_text(encoding="utf-8-sig")),self.total)
-        self.history=[]; self.future=[]; self.dirty=False; self.index=0; self.left=0.; self.span=min(20.,self.total); self.updating=False
+        self.history=[]; self.future=[]; self.dirty=False; self.index=0; self.left=0.; self.span=min(20.,self.total); self.updating=False; self.loop_range=None; self.tap_marks=[]; self.tap_ids=[]
         self.peaks=[]; self.vocal_peaks=[]; self.settings=load_settings(self.p); self.video_path=None
-        self.setWindowTitle("Karaoke AI Studio V0.12 — "+self.p.name); self.resize(1300,820)
+        self.setWindowTitle("Karaoke AI Studio V0.13 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
         self.player=QMediaPlayer(self); self.audio=QAudioOutput(self); self.player.setAudioOutput(self.audio)
         self.video=QMediaPlayer(self); self.sink=QVideoSink(self); self.video.setVideoSink(self.sink); self.sink.videoFrameChanged.connect(self.video_frame)
         self.video.errorOccurred.connect(lambda *a:self.statusBar().showMessage("Lỗi video nền: "+self.video.errorString()))
-        central=QWidget(); self.setCentralWidget(central); layout=QVBoxLayout(central)
+        central=QWidget(); self.setCentralWidget(central); layout=QVBoxLayout(central); layout.setContentsMargins(6,6,6,6); layout.setSpacing(5)
         toolbar=QHBoxLayout(); layout.addLayout(toolbar)
         def button(row,text,fn):
             b=QPushButton(text); b.clicked.connect(fn); row.addWidget(b); return b
         button(toolbar,"Lưu timing",self.save); button(toolbar,"Hoàn tác",self.undo); button(toolbar,"Làm lại",self.redo)
         button(toolbar,"Về chữ đầu",lambda:self.select(0,True)); button(toolbar,"Chữ nghi sai tiếp theo",self.next_bad)
-        toolbar.addStretch()
-        split=QSplitter(); layout.addWidget(split,3)
-        self.lst=QListWidget(); split.addWidget(self.lst); self.lst.currentRowChanged.connect(lambda i:self.select(i,True))
+        toolbar.addStretch(); button(toolbar,"Toàn màn hình (F11)",self.toggle_fullscreen)
+        vertical_split=QSplitter(Qt.Orientation.Vertical); layout.addWidget(vertical_split,1); vertical_split.setChildrenCollapsible(False)
+        split=QSplitter(); vertical_split.addWidget(split); split.setChildrenCollapsible(False)
+        self.lst=QListWidget(); self.lst.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection); split.addWidget(self.lst); self.lst.currentRowChanged.connect(lambda i:self.select(i,True))
         mid=QWidget(); ml=QVBoxLayout(mid); split.addWidget(mid)
         self.preview=Preview(self); ml.addWidget(self.preview,1)
         controls=QHBoxLayout(); ml.addLayout(controls); button(controls,"Phát / dừng",self.toggle); button(controls,"Nghe đoạn đã chọn",self.listen)
         self.time_label=QLabel("0.00s"); controls.addWidget(self.time_label)
         self.audio_select=QComboBox(); self.audio_select.addItems(["Nhạc gốc","Vocal","Beat"]); controls.addWidget(self.audio_select); self.audio_select.currentIndexChanged.connect(self.change_audio)
-        right=QWidget(); rl=QVBoxLayout(right); split.addWidget(right); rl.addWidget(QLabel("CHỈNH THỜI GIAN TỪNG CHỮ"))
+        tabs=QTabWidget(); tabs.setMinimumWidth(250); split.addWidget(tabs)
+        def tab(name):
+            scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setMinimumHeight(0)
+            content=QWidget(); box=QVBoxLayout(content); box.setContentsMargins(7,7,7,7); box.setSpacing(5)
+            scroll.setWidget(content); tabs.addTab(scroll,name); return box
+        rl=tab("Timing"); rl.addWidget(QLabel("CHỈNH THỜI GIAN TỪNG CHỮ"))
         self.word_label=QLabel(); rl.addWidget(self.word_label)
         self.a=QDoubleSpinBox(); self.b=QDoubleSpinBox()
         for label,spin in [("Bắt đầu (giây)",self.a),("Kết thúc (giây)",self.b)]:
@@ -141,7 +147,14 @@ class Editor(QMainWindow):
         self.warning=QLabel(); self.warning.setWordWrap(True); rl.addWidget(self.warning)
         rl.addWidget(QLabel("Kéo giữa khối chữ để dịch; kéo cạnh để chỉnh độ dài."))
         self.record=QCheckBox("Ghi nhịp bằng Space (mốc bắt đầu)"); rl.addWidget(self.record)
-        rl.addWidget(QLabel("THIẾT KẾ KARAOKE"))
+        button(rl,"Nghe lặp vùng đã chọn",self.listen_loop)
+        button(rl,"Dừng nghe lặp",self.stop_loop)
+        button(rl,"Dịch thời gian nhóm chữ",self.shift_selected)
+        button(rl,"Chọn cả câu hiện tại",self.select_line)
+        button(rl,"Bắt đầu ghi nhịp nhóm",self.begin_tap)
+        button(rl,"Hủy ghi nhịp",self.cancel_tap)
+        self.tap_label=QLabel(""); self.tap_label.setWordWrap(True); rl.addWidget(self.tap_label); rl.addStretch()
+        rl=tab("Thiết kế"); rl.addWidget(QLabel("THIẾT KẾ KARAOKE"))
         self.mode=QComboBox(); self.mode.addItems(["Nền trơn","Ảnh nền","Video tải lên","Video gốc"]); self.mode.setCurrentIndex(["solid","image","video","original"].index(self.settings["mode"])); rl.addWidget(self.mode)
         self.mode.currentIndexChanged.connect(self.set_mode)
         button(rl,"Chọn ảnh / video nền",self.choose_background)
@@ -149,21 +162,84 @@ class Editor(QMainWindow):
         self.ratio=QCheckBox("Video dọc 9:16"); self.ratio.setChecked(self.settings["vertical"]); rl.addWidget(self.ratio); self.ratio.toggled.connect(lambda v:self.setting("vertical",v))
         for label,k,lo,hi in [("Đếm ngược (giây)","countdown",0,10),("Cỡ chữ","size",24,100)]:
             rl.addWidget(QLabel(label)); spin=QDoubleSpinBox(); spin.setDecimals(0); spin.setRange(lo,hi); spin.setValue(self.settings[k]); spin.valueChanged.connect(lambda v,k=k:self.setting(k,int(v))); rl.addWidget(spin)
+            if k=="size": self.size_spin=spin
         button(rl,"Font chữ",self.choose_font); button(rl,"Màu đang hát",lambda:self.choose_color("active")); button(rl,"Màu chưa hát",lambda:self.choose_color("inactive"))
-        rl.addStretch(); split.setSizes([250,690,300])
-        nav=QHBoxLayout(); layout.addLayout(nav)
+        rl.addStretch()
+        rl=tab("Mẫu")
+        for name,font,size,active,inactive in [("Vàng cổ điển","Arial",64,"#FFDD00","#FFFFFF"),("Xanh hiện đại","Arial",70,"#34D399","#FFFFFF"),("Song ca hồng","Arial",68,"#FF83BC","#FFFFFF"),("Chữ lớn dễ đọc","Arial",88,"#FFE45E","#FFFFFF")]:
+            button(rl,name,lambda checked=False,f=font,z=size,a=active,b=inactive:self.preset(f,z,a,b))
+        rl.addStretch(); split.setSizes([240,700,290])
+        lower=QWidget(); lower.setMinimumHeight(225); lower_layout=QVBoxLayout(lower); lower_layout.setContentsMargins(0,0,0,0); lower_layout.setSpacing(3); vertical_split.addWidget(lower)
+        nav=QHBoxLayout(); lower_layout.addLayout(nav)
         button(nav,"− Thu nhỏ",lambda:self.zoom(1.5)); button(nav,"+ Phóng to",lambda:self.zoom(1/1.5))
         self.scroll=QSlider(Qt.Orientation.Horizontal); self.scroll.setRange(0,max(0,round((self.total-self.span)*100))); nav.addWidget(self.scroll,1)
         self.scroll.valueChanged.connect(self.scroll_changed)
-        self.timeline=Timeline(self); layout.addWidget(self.timeline,1); self.timeline.selected.connect(self.select); self.timeline.seek.connect(self.seek); self.timeline.edited.connect(self.edit)
+        self.timeline=Timeline(self); lower_layout.addWidget(self.timeline,1); vertical_split.setStretchFactor(0,3); vertical_split.setStretchFactor(1,1); vertical_split.setSizes([480,245]); self.timeline.selected.connect(self.select); self.timeline.seek.connect(self.seek); self.timeline.edited.connect(self.edit)
         self.player.positionChanged.connect(self.tick)
         self.player.errorOccurred.connect(lambda *args:self.statusBar().showMessage("Lỗi phát: "+self.player.errorString()))
         self.stop_at=None
-        for key,fn in [("Space",self.space),("Ctrl+S",self.save),("Ctrl+Z",self.undo),("Ctrl+Y",self.redo)]:
+        for key,fn in [("Space",self.space),("Ctrl+S",self.save),("Ctrl+Z",self.undo),("Ctrl+Y",self.redo),("F11",self.toggle_fullscreen),("Esc",self.escape_action)]:
             QShortcut(QKeySequence(key),self,activated=fn)
         self.refresh(); self.select(0); self.change_audio(0)
         self.apply_background(); self.player.playbackStateChanged.connect(self.sync_video_state)
+        self.repaint_timer=QTimer(self); self.repaint_timer.setInterval(33); self.repaint_timer.timeout.connect(self.preview.update); self.repaint_timer.start()
         QTimer.singleShot(100,self.load_peaks)
+    def toggle_fullscreen(self):
+        if self.isFullScreen(): self.showMaximized()
+        else: self.showFullScreen()
+    def escape_action(self):
+        if self.tap_ids: self.cancel_tap()
+        elif self.isFullScreen(): self.showMaximized()
+        else: self.stop_loop()
+    def selected_ids(self):
+        return sorted({self.lst.row(x) for x in self.lst.selectedItems()}) or [self.index]
+    def select_line(self):
+        line=self.words[self.index].get("line")
+        ids=[i for i,w in enumerate(self.words) if w.get("line")==line] if line is not None else [self.index]
+        self.lst.blockSignals(True); self.lst.clearSelection()
+        for i in ids: self.lst.item(i).setSelected(True)
+        self.lst.blockSignals(False); self.timeline.update()
+    def commit_group(self,changes):
+        candidate=copy.deepcopy(self.words)
+        for i,(a,b) in changes.items():
+            candidate[i].update(start=round(a,2),end=round(b,2),timing_source="manual")
+        if any(not 0<=w["start"]<w["end"]<=self.total or (i and candidate[i-1]["end"]>w["start"]+1e-8) for i,w in enumerate(candidate)):
+            self.statusBar().showMessage("Không áp dụng: nhóm chữ bị chồng thời gian hoặc vượt giới hạn bài."); return False
+        self.history.append(copy.deepcopy(self.words)); self.history=self.history[-50:]; self.future.clear()
+        self.words=candidate; self.dirty=True; self.refresh(); self.select(self.index); self.tick(self.player.position()); return True
+    def shift_selected(self):
+        ids=self.selected_ids()
+        d,ok=QInputDialog.getDouble(self,"Dịch thời gian",f"Dịch {len(ids)} chữ (giây; âm = sớm, dương = trễ)",0,-60,60,2)
+        if ok: self.commit_group({i:(self.words[i]["start"]+d,self.words[i]["end"]+d) for i in ids})
+    def listen_loop(self):
+        ids=self.selected_ids()
+        a=max(0,min(self.words[i]["start"] for i in ids)-1); b=min(self.total,max(self.words[i]["end"] for i in ids)+1)
+        self.stop_at=None; self.loop_range=(a,b); self.seek(a); self.player.play()
+    def stop_loop(self):
+        self.loop_range=None; self.stop_at=None; self.player.pause()
+    def begin_tap(self):
+        ids=self.selected_ids()
+        if ids!=list(range(ids[0],ids[-1]+1)):
+            return QMessageBox.information(self,"Ghi nhịp","Chọn một nhóm chữ liên tiếp.")
+        self.loop_range=None; self.stop_at=None; self.tap_ids=ids; self.tap_marks=[]
+        self.record.setChecked(True); self.tap_label.setText(f"Space tại đầu mỗi chữ (0/{len(ids)}), sau đó Space lần cuối khi hết chữ cuối.")
+        self.seek(max(0,self.words[ids[0]]["start"]-2)); self.player.play()
+    def cancel_tap(self):
+        self.tap_ids=[]; self.tap_marks=[]; self.record.setChecked(False); self.tap_label.setText(""); self.player.pause()
+    def capture_tap(self):
+        t=round(self.player.position()/1000,2)
+        if self.tap_marks and t<=self.tap_marks[-1]: return
+        self.tap_marks.append(t)
+        if len(self.tap_marks)<=len(self.tap_ids):
+            self.tap_label.setText(f"Đã ghi {len(self.tap_marks)}/{len(self.tap_ids)} chữ; Space tại chữ tiếp theo hoặc lúc kết thúc.")
+            return
+        ids=self.tap_ids[:]; marks=self.tap_marks[:]; self.cancel_tap()
+        changes={i:(marks[j],marks[j+1]) for j,i in enumerate(ids)}
+        self.commit_group(changes)
+    def preset(self,font,size,active,inactive):
+        self.settings.update(font=font,size=size,active=active,inactive=inactive)
+        self.dirty=True; self.preview.update(); self.statusBar().showMessage("Đã áp dụng mẫu. Nhấn Lưu timing để lưu thiết kế.")
+        self.size_spin.blockSignals(True); self.size_spin.setValue(size); self.size_spin.blockSignals(False)
     def setting(self,k,v):
         self.settings[k]=v; self.dirty=True; self.preview.update()
     def set_mode(self,i):
@@ -219,7 +295,7 @@ class Editor(QMainWindow):
         self.lst.setCurrentRow(self.index); self.lst.blockSignals(False)
     def select(self,i,jump=False):
         if not 0<=i<len(self.words): return
-        self.index=i; w=self.words[i]; self.lst.blockSignals(True); self.lst.setCurrentRow(i); self.lst.blockSignals(False)
+        self.index=i; w=self.words[i]; self.lst.blockSignals(True); self.lst.setCurrentRow(i, __import__("PySide6.QtCore",fromlist=["QItemSelectionModel"]).QItemSelectionModel.SelectionFlag.NoUpdate); self.lst.blockSignals(False)
         self.word_label.setText(w["word"]); self.a.setValue(w["start"]); self.b.setValue(w["end"]); self.warning.setText("Cần nghe lại: thời lượng hoặc điểm khớp bất thường." if self.bad(w) else "")
         if jump: self.seek(max(0,w["start"]-1))
         self.timeline.update()
@@ -255,17 +331,22 @@ class Editor(QMainWindow):
     def change_audio(self,i):
         path=[self.p/"source.wav",self.p/"htdemucs/source/vocals.wav",self.p/"beat.wav"][i]
         if not path.exists(): self.statusBar().showMessage("Thiếu file âm thanh."); return
-        self.player.stop(); self.player.setSource(QUrl.fromLocalFile(str(path.resolve())))
+        self.loop_range=None; self.stop_at=None; self.player.stop(); self.player.setSource(QUrl.fromLocalFile(str(path.resolve())))
     def toggle(self):
-        self.stop_at=None
+        self.stop_at=None; self.loop_range=None
         if self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState: self.player.pause()
         else: self.player.play()
     def space(self):
+        if self.tap_ids:
+            if self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState: self.capture_tap()
+            else: self.player.play()
+            return
         if not self.record.isChecked(): self.toggle(); return
         if self.player.playbackState()!=QMediaPlayer.PlaybackState.PlayingState: self.player.play(); return
         i=self.index; t=self.player.position()/1000; w=self.words[i]; self.edit(i,t,t+max(.08,min(1,w["end"]-w["start"])))
         if self.words[i]["start"]==round(t,2) and i+1<len(self.words): self.select(i+1)
     def listen(self):
+        self.loop_range=None
         w=self.words[self.index]; self.seek(max(0,w["start"]-1)); self.stop_at=min(self.total,w["end"]+1); self.player.play()
     def seek(self,t):
         self.player.setPosition(round(t*1000)); self.ensure_visible(t)
@@ -279,6 +360,8 @@ class Editor(QMainWindow):
     def tick(self,ms):
         from html import escape
         t=ms/1000; self.time_label.setText(f"{t:.2f} / {self.total:.2f}s")
+        if self.loop_range is not None and t>=self.loop_range[1]:
+            self.player.setPosition(round(self.loop_range[0]*1000)); self.player.play(); return
         if self.stop_at is not None and t>=self.stop_at: self.player.pause(); self.stop_at=None
         if self.video_path:
             target=self.video_target()
@@ -289,9 +372,9 @@ class Editor(QMainWindow):
 
 if __name__=="__main__":
     app=QApplication(sys.argv); app.setStyle("Fusion")
-    app.setStyleSheet("QWidget{background:#20262e;color:#e7edf4} QPushButton{padding:7px;background:#34434c;border-radius:4px} QListWidget{background:#151a20} QDoubleSpinBox,QComboBox{background:#151a20;padding:5px}")
+    app.setStyleSheet("QWidget{background:#20262e;color:#e7edf4} QPushButton{padding:5px;background:#34434c;border-radius:4px} QListWidget{background:#151a20} QDoubleSpinBox,QComboBox{background:#151a20;padding:5px}")
     try:
         p=sys.argv[1] if len(sys.argv)>1 else QFileDialog.getExistingDirectory(None,"Mở dự án karaoke")
         if p:
-            w=Editor(p); w.show(); sys.exit(app.exec())
+            w=Editor(p); w.showMaximized(); sys.exit(app.exec())
     except Exception as e: QMessageBox.critical(None,"Không mở được timeline",str(e)); sys.exit(1)
