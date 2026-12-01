@@ -2,7 +2,7 @@
 import json, shutil, subprocess, sys, threading, queue, uuid, re, os, wave, traceback, time, math
 from urllib.parse import urlparse, parse_qs
 from pathlib import Path
-from editor_settings import save_settings, load_settings, background, countdown_intervals, ass_color, VIDEO, lyric_schedule, lyric_position, countdown_for, audio_filter, export_text, uniform_font_size
+from editor_settings import save_settings, load_settings, background, countdown_intervals, ass_color, VIDEO, lyric_schedule, lyric_position, countdown_for, audio_filter, export_text, actual_font_size, countdown_y
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from lyrics_align import align_text, timed_words
@@ -137,11 +137,11 @@ Style: Karaoke,{font},{size},{active},{inactive},&H00101010,&H80000000,-1,0,0,0,
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     rows=[]
-    fs=uniform_font_size(words,settings,w)
+    fs=actual_font_size(words,settings,w)
     for i,(group,start,end,show,hold,restart) in enumerate(lyric_schedule(words,settings)):
-        x,y=lyric_position(w,h,i,settings)
+        x,y=lyric_position(w,h,i,settings,fs)
         plain=" ".join(clean(x["word"]).strip() for x in group)
-        # Conservative fit for long lines, keep the user's line intact.
+        # Use one shared font size for the entire song.
         prefix=r"{\an2\pos("+str(x)+","+str(y)+r")\fs"+str(fs)+"}"
         if show<start:
             rows.append(f"Dialogue: 0,{ass_time(show/100)},{ass_time(start/100)},Karaoke,,0,0,0,,"+prefix+r"{\1c"+inactive+"}"+plain)
@@ -155,7 +155,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         rows.append(f"Dialogue: 0,{ass_time(start/100)},{ass_time(hold/100)},Karaoke,,0,0,0,,"+prefix+"".join(chunks))
         if restart and start>0:
             for tick,stop,count in countdown_for(start,show,settings["countdown"]):
-                rows.append(f"Dialogue: 1,{ass_time(tick/100)},{ass_time(stop/100)},Karaoke,,0,0,0,,"+r"{\an2\pos("+str(x)+","+str(max(70,round(h*settings["y"]/100)-205))+r")\fs64\1c"+active+"}"+str(count))
+                rows.append(f"Dialogue: 1,{ass_time(tick/100)},{ass_time(stop/100)},Karaoke,,0,0,0,,"+r"{\an2\pos("+str(x)+","+str(countdown_y(h,settings,fs))+r")\fs64\1c"+active+"}"+str(count))
     path.write_text(header+"\n".join(rows)+"\n",encoding="utf-8-sig")
 
 
