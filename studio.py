@@ -2,6 +2,7 @@
 import json, shutil, subprocess, sys, threading, queue, uuid, re, os, wave, traceback, time, math
 from urllib.parse import urlparse, parse_qs
 from pathlib import Path
+from editor_settings import load_settings, background, countdown_intervals, ass_color, VIDEO
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from lyrics_align import align_text, timed_words
@@ -118,7 +119,11 @@ def check_opening(project, words, log):
     log("Cảnh báo: chữ đầu có timestamp bất thường; chưa tìm được mốc đối chiếu đủ tin cậy. Chỉnh riêng chữ đầu bằng trình timing.")
     return words,"unresolved"
 
-def make_ass(words, path, vertical):
+def make_ass(words, path, vertical, settings=None):
+    from editor_settings import DEFAULT
+    settings={**DEFAULT,**(settings or {})}
+    active=ass_color(settings["active"]); inactive=ass_color(settings["inactive"])
+    font=settings["font"]; size=settings["size"]
     w,h = (1080,1920) if vertical else (1920,1080)
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -127,7 +132,7 @@ PlayResY: {h}
 WrapStyle: 2
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Karaoke,Arial,64,&H0000FFFF,&H00FFFFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,4,1,2,70,70,150,1
+Style: Karaoke,{font},{size},{active},{inactive},&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,4,1,2,70,70,150,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
@@ -145,7 +150,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     shows=[]
     for i,start in enumerate(starts):
         # Next line appears during the preceding line, but never overlaps its own slot.
-        show=max(0,start-400)
+        show=max(0,start-max(4,settings['countdown'])*100)
         if i: show=min(show,starts[i-1])
         if i>=2: show=max(show,ends[i-2])
         shows.append(show)
@@ -155,10 +160,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         y=h-(245 if i%2==0 else 145)
         plain=" ".join(clean(x["word"]).strip() for x in group)
         # Conservative fit for long lines, keep the user's line intact.
-        fs=min(64,max(18,int((w-160)/(max(1,len(plain))*0.72))))
+        fs=min(size,max(18,int((w-160)/(max(1,len(plain))*0.72))))
         prefix=r"{\an2\pos("+str(w//2)+","+str(y)+r")\fs"+str(fs)+"}"
         if show<start:
-            rows.append(f"Dialogue: 0,{ass_time(show/100)},{ass_time(start/100)},Karaoke,,0,0,0,,"+prefix+r"{\1c&HFFFFFF&}"+plain)
+            rows.append(f"Dialogue: 0,{ass_time(show/100)},{ass_time(start/100)},Karaoke,,0,0,0,,"+prefix+r"{\1c"+inactive+"}"+plain)
         chunks=[]
         for j,item in enumerate(group):
             word_start=round(float(item["start"])*100)
@@ -168,10 +173,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             chunks.append(r"{\kt"+str(word_start-start)+r"\kf"+str(max(1,word_end-word_start))+"}"+clean(item["word"]).strip())
         rows.append(f"Dialogue: 0,{ass_time(start/100)},{ass_time(hold/100)},Karaoke,,0,0,0,,"+prefix+"".join(chunks))
         if i==0 and start>0:
-            for count in range(4,0,-1):
-                tick=start-count*100
-                if tick>=0:
-                    rows.append(f"Dialogue: 1,{ass_time(tick/100)},{ass_time((tick+100)/100)},Karaoke,,0,0,0,,"+r"{\an2\pos("+str(w//2)+","+str(h-350)+r")\fs38\1c&HFFFFFF&}"+str(count))
+            for tick,stop,count in countdown_intervals(start/100,settings["countdown"]):
+                rows.append(f"Dialogue: 1,{ass_time(tick/100)},{ass_time(stop/100)},Karaoke,,0,0,0,,"+r"{\an2\pos("+str(w//2)+","+str(h-350)+r")\fs64\1c"+active+"}"+str(count))
     path.write_text(header+"\n".join(rows)+"\n",encoding="utf-8-sig")
 
 
@@ -191,7 +194,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.11"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.12"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -202,7 +205,7 @@ class Studio:
         ttk.Label(frame,text="Chỉ tải khi chủ sở hữu và điều khoản nền tảng cho phép. Nếu không, dùng file được cấp phép.",wraplength=720).pack(anchor="w")
         ttk.Label(frame,text="Tên bài hát / dự án (để trống: lấy tiêu đề nguồn)").pack(anchor="w",pady=(8,0))
         ttk.Entry(frame,textvariable=self.song_name).pack(fill="x")
-        for label,var,types in [("Nhạc nguồn",self.source,[("Media","*.mp3 *.wav *.m4a *.mp4 *.flac")]),("Hình nền (tùy chọn)",self.bg,[("Image","*.jpg *.jpeg *.png")])]:
+        for label,var,types in [("Nhạc nguồn",self.source,[("Media","*.mp3 *.wav *.m4a *.mp4 *.flac *.mov *.mkv *.webm")]),("Hình nền (tùy chọn)",self.bg,[("Image","*.jpg *.jpeg *.png")])]:
             ttk.Label(frame,text=label).pack(anchor="w",pady=(12,0))
             row=ttk.Frame(frame); row.pack(fill="x")
             ttk.Entry(row,textvariable=var).pack(side="left",fill="x",expand=True)
@@ -352,6 +355,9 @@ class Studio:
                 (project/"source.json").write_text(json.dumps({"title":source.stem,"song_name":title},ensure_ascii=False,indent=2),encoding="utf-8")
             self.events.put(("song_name",title))
             self.emit("Thư mục dự án: "+str(project))
+            if actual.suffix.lower() in VIDEO:
+                self.stage("Lưu hình ảnh video nguồn")
+                self.command(["ffmpeg","-y","-i",actual,"-map","0:v:0","-an","-c:v","copy",project/"source_video.mkv"])
             self.stage("Chuẩn hóa âm thanh WAV")
             self.command(["ffmpeg","-y","-i",actual,"-vn","-ar","44100","-ac","2",project/"source.wav"])
             self.stage("Tách beat và giọng hát (Demucs CPU)")
@@ -671,6 +677,9 @@ class Studio:
         h=hashlib.sha256(lyric.read_bytes())
         h.update(Path(__file__).read_bytes())
         h.update(str(vertical).encode())
+        cfg=p/"editor_settings.json"
+        if cfg.exists(): h.update(cfg.read_bytes())
+        h.update(Path(__file__).with_name("editor_settings.py").read_bytes())
         for file in [p/"source.wav",p/"beat.wav"]+([Path(bg).resolve()] if bg else []):
             st=file.stat()
             h.update(str((str(file),st.st_size,st.st_mtime_ns)).encode("utf-8"))
@@ -678,7 +687,9 @@ class Studio:
     def open_preview(self):
         p=self.project
         if not p: return messagebox.showinfo("Kiểm tra","Mở dự án trước.")
-        file=p/("preview_original_vertical.mp4" if self.vertical.get() else "preview_original.mp4")
+        try: vertical=load_settings(p)["vertical"] if (p/"editor_settings.json").exists() else self.vertical.get()
+        except (ValueError,OSError) as e: return messagebox.showerror("Cấu hình",str(e))
+        file=p/("preview_original_vertical.mp4" if vertical else "preview_original.mp4")
         if not file.is_file(): return messagebox.showinfo("Kiểm tra","Tạo bản kiểm tra trước.")
         os.startfile(str(file))
     def render(self,preview=False):
@@ -687,6 +698,13 @@ class Studio:
             messagebox.showerror("Kiểm tra","Cần xử lý bài hát và xác nhận quyền trước khi render."); return
         if not (p/"source.wav").is_file():
             return messagebox.showerror("Kiểm tra","Thiếu source.wav (nhạc gốc).")
+        try:
+            settings=load_settings(p)
+            if (p/"editor_settings.json").exists():
+                vertical=settings["vertical"]; bg=str(background(p,settings) or "")
+            else:
+                settings["vertical"]=vertical
+        except (ValueError,OSError) as e: return messagebox.showerror("Cấu hình nền",str(e))
         # Repair existing projects before calculating the preview signature.
         ref_path=p/"words.reference.json"
         if preview and ref_path.is_file():
@@ -726,15 +744,18 @@ class Studio:
             words,changed=normalize_words(words,total)
             (p/"words.normalized.json").write_text(json.dumps(words,ensure_ascii=False,indent=2),encoding="utf-8")
             self.emit(f"Đã chuẩn hóa {changed}/{len(words)} từ; giữ nguyên words.json gốc.")
-            make_ass(words,p/"lyrics.ass",vertical)
+            make_ass(words,p/"lyrics.ass",vertical,settings)
             w,h=(1080,1920) if vertical else (1920,1080)
             args=["ffmpeg","-y","-nostats","-progress","pipe:1"]
-            if bg: args+=["-loop","1","-framerate","30","-i",str(Path(bg).resolve())]
+            if bg and Path(bg).suffix.lower() in VIDEO:
+                if settings["mode"]!="original": args+=["-stream_loop","-1"]
+                args+=["-i",str(Path(bg).resolve())]
+            elif bg: args+=["-loop","1","-framerate","30","-i",str(Path(bg).resolve())]
             else: args+=["-f","lavfi","-i",f"color=c=0x172338:s={w}x{h}:r=30"]
             audio="source.wav" if preview else "beat.wav"
             output=preview_file.name if preview else ("karaoke_vertical.mp4" if vertical else "karaoke.mp4")
             temp=p/("render_"+uuid.uuid4().hex+".mp4")
-            args+=["-i",audio,"-vf",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,ass=lyrics.ass","-map","0:v","-map","1:a","-c:v","libx264","-preset","fast","-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-t",str(total),"-shortest","-movflags","+faststart",temp.name]
+            args+=["-i",audio,"-vf",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps=30,tpad=stop_mode=clone:stop_duration={total},ass=lyrics.ass","-map","0:v","-map","1:a","-c:v","libx264","-preset","fast","-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-t",str(total),"-shortest","-movflags","+faststart",temp.name]
             self.stage("Render bản kiểm tra có giọng ca sĩ" if preview else "Xuất karaoke chính thức")
             try:
                 self.command(args,cwd=p,mode="render",total=total)
