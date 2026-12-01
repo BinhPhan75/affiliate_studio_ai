@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt, QUrl, QTimer, Signal, QItemSelectionModel, QProce
 from PySide6.QtGui import QColor, QPainter, QPen, QKeySequence, QShortcut, QPixmap, QPainterPath
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QSplitter,QListWidget,QLabel,QPushButton,QComboBox,QDoubleSpinBox,QFileDialog,QMessageBox,QSlider,QInputDialog,QCheckBox,QTabWidget,QScrollArea,QAbstractItemView,QSizePolicy)
 from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput,QVideoSink
-from editor_settings import load_settings,save_settings,background,VIDEO,IMAGE,lyric_schedule,lyric_position,countdown_for,export_text
+from editor_settings import load_settings,save_settings,background,VIDEO,IMAGE,lyric_schedule,lyric_position,countdown_for,export_text,uniform_font_size
 
 def read_peaks(path, bins=2400):
     with wave.open(str(path),"rb") as f:
@@ -81,11 +81,11 @@ class Preview(QWidget):
         t=round(e.player.position()/10)
         rw,rh=(1080,1920) if e.settings["vertical"] else (1920,1080)
         scale=w/rw
+        fs=uniform_font_size(e.words,e.settings,rw)
         for i,(g,start,end,show,hold,restart) in enumerate(lyric_schedule(e.words,e.settings)):
             px,py=lyric_position(rw,rh,i,e.settings)
             if show<=t<hold:
                 plain=" ".join(v["word"].strip() for v in g)
-                fs=min(e.settings["size"],max(18,int((2*min(px,rw-px)-80)/(max(1,len(plain))*.72))))
                 f=QFont(e.settings["font"]); f.setBold(True); f.setPixelSize(max(8,round(fs*scale))); p.setFont(f)
                 fm=p.fontMetrics(); xx=x+px*scale-fm.horizontalAdvance(plain)/2; yy=y+py*scale-fm.descent()
                 for word in g:
@@ -126,7 +126,7 @@ class Editor(QMainWindow):
         self.words,_=normalize_words(json.loads(raw.read_text(encoding="utf-8-sig")),self.total)
         self.history=[]; self.future=[]; self.dirty=False; self.index=0; self.left=0.; self.span=min(20.,self.total); self.updating=False; self.loop_range=None; self.tap_marks=[]; self.tap_ids=[]; self.export_process=None
         self.peaks=[]; self.vocal_peaks=[]; self.settings=load_settings(self.p); self.video_path=None
-        self.setWindowTitle("Karaoke AI Studio V0.14 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
+        self.setWindowTitle("Karaoke AI Studio V0.14.1 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
         self.player=QMediaPlayer(self); self.audio=QAudioOutput(self); self.player.setAudioOutput(self.audio)
         self.video=QMediaPlayer(self); self.sink=QVideoSink(self); self.video.setVideoSink(self.sink); self.sink.videoFrameChanged.connect(self.video_frame)
         self.video.errorOccurred.connect(lambda *a:self.statusBar().showMessage("Lỗi video nền: "+self.video.errorString()))
