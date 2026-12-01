@@ -2,7 +2,7 @@
 import json, shutil, subprocess, sys, threading, queue, uuid, re, os, wave, traceback, time, math
 from urllib.parse import urlparse, parse_qs
 from pathlib import Path
-from editor_settings import load_settings, background, countdown_intervals, ass_color, VIDEO
+from editor_settings import load_settings, background, countdown_intervals, ass_color, VIDEO, lyric_schedule, lyric_position, countdown_for, audio_filter, export_text
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from lyrics_align import align_text, timed_words
@@ -123,7 +123,7 @@ def make_ass(words, path, vertical, settings=None):
     from editor_settings import DEFAULT
     settings={**DEFAULT,**(settings or {})}
     active=ass_color(settings["active"]); inactive=ass_color(settings["inactive"])
-    font=settings["font"]; size=settings["size"]
+    font=settings["font"]; size=settings["size"]; outline=settings["outline"]; shadow=settings["shadow"]
     w,h = (1080,1920) if vertical else (1920,1080)
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -132,36 +132,17 @@ PlayResY: {h}
 WrapStyle: 2
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Karaoke,{font},{size},{active},{inactive},&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,4,1,2,70,70,150,1
+Style: Karaoke,{font},{size},{active},{inactive},&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,{outline},{shadow},2,70,70,150,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    groups=[]; group=[]
-    for item in words:
-        # Explicit lyric lines take precedence over acoustic gaps.
-        explicit=item.get("line") is not None
-        if group and (item.get("line")!=group[-1].get("line") or (not explicit and (len(group)>=8 or float(item["start"])-float(group[-1]["end"])>1.5))):
-            groups.append(group); group=[]
-        group.append(item)
-    if group: groups.append(group)
     rows=[]
-    starts=[round(float(g[0]["start"])*100) for g in groups]
-    ends=[round(float(g[-1]["end"])*100) for g in groups]
-    shows=[]
-    for i,start in enumerate(starts):
-        # Next line appears during the preceding line, but never overlaps its own slot.
-        show=max(0,start-max(4,settings['countdown'])*100)
-        if i: show=min(show,starts[i-1])
-        if i>=2: show=max(show,ends[i-2])
-        shows.append(show)
-    for i,group in enumerate(groups):
-        start,end,show=starts[i],ends[i],shows[i]
-        hold=max(end,min(end+400,shows[i+2])) if i+2<len(groups) else end+200
-        y=h-(245 if i%2==0 else 145)
+    for i,(group,start,end,show,hold,restart) in enumerate(lyric_schedule(words,settings)):
+        x,y=lyric_position(w,h,i,settings)
         plain=" ".join(clean(x["word"]).strip() for x in group)
         # Conservative fit for long lines, keep the user's line intact.
-        fs=min(size,max(18,int((w-160)/(max(1,len(plain))*0.72))))
-        prefix=r"{\an2\pos("+str(w//2)+","+str(y)+r")\fs"+str(fs)+"}"
+        fs=min(size,max(18,int((2*min(x,w-x)-80)/(max(1,len(plain))*0.72))))
+        prefix=r"{\an2\pos("+str(x)+","+str(y)+r")\fs"+str(fs)+"}"
         if show<start:
             rows.append(f"Dialogue: 0,{ass_time(show/100)},{ass_time(start/100)},Karaoke,,0,0,0,,"+prefix+r"{\1c"+inactive+"}"+plain)
         chunks=[]
@@ -172,9 +153,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             # Absolute centiseconds relative to this dialogue; independent of gaps.
             chunks.append(r"{\kt"+str(word_start-start)+r"\kf"+str(max(1,word_end-word_start))+"}"+clean(item["word"]).strip())
         rows.append(f"Dialogue: 0,{ass_time(start/100)},{ass_time(hold/100)},Karaoke,,0,0,0,,"+prefix+"".join(chunks))
-        if i==0 and start>0:
-            for tick,stop,count in countdown_intervals(start/100,settings["countdown"]):
-                rows.append(f"Dialogue: 1,{ass_time(tick/100)},{ass_time(stop/100)},Karaoke,,0,0,0,,"+r"{\an2\pos("+str(w//2)+","+str(h-350)+r")\fs64\1c"+active+"}"+str(count))
+        if restart and start>0:
+            for tick,stop,count in countdown_for(start,show,settings["countdown"]):
+                rows.append(f"Dialogue: 1,{ass_time(tick/100)},{ass_time(stop/100)},Karaoke,,0,0,0,,"+r"{\an2\pos("+str(x)+","+str(max(70,round(h*settings["y"]/100)-205))+r")\fs64\1c"+active+"}"+str(count))
     path.write_text(header+"\n".join(rows)+"\n",encoding="utf-8-sig")
 
 
@@ -194,7 +175,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.13"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.14"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -745,6 +726,7 @@ class Studio:
             (p/"words.normalized.json").write_text(json.dumps(words,ensure_ascii=False,indent=2),encoding="utf-8")
             self.emit(f"Đã chuẩn hóa {changed}/{len(words)} từ; giữ nguyên words.json gốc.")
             make_ass(words,p/"lyrics.ass",vertical,settings)
+            export_text(words,p)
             w,h=(1080,1920) if vertical else (1920,1080)
             args=["ffmpeg","-y","-nostats","-progress","pipe:1"]
             if bg and Path(bg).suffix.lower() in VIDEO:
@@ -755,7 +737,7 @@ class Studio:
             audio="source.wav" if preview else "beat.wav"
             output=preview_file.name if preview else ("karaoke_vertical.mp4" if vertical else "karaoke.mp4")
             temp=p/("render_"+uuid.uuid4().hex+".mp4")
-            args+=["-i",audio,"-vf",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps=30,tpad=stop_mode=clone:stop_duration={total},ass=lyrics.ass","-map","0:v","-map","1:a","-c:v","libx264","-preset","fast","-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-t",str(total),"-shortest","-movflags","+faststart",temp.name]
+            args+=["-i",audio,"-vf",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps=30,tpad=stop_mode=clone:stop_duration={total},eq=brightness={(settings['brightness']-100)/100:.3f},ass=lyrics.ass","-map","0:v:0","-map","1:a:0","-af",audio_filter(settings["tone"]),"-c:v","libx264","-preset","fast","-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-t",str(total),"-shortest","-movflags","+faststart",temp.name]
             self.stage("Render bản kiểm tra có giọng ca sĩ" if preview else "Xuất karaoke chính thức")
             try:
                 self.command(args,cwd=p,mode="render",total=total)
