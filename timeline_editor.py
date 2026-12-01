@@ -5,7 +5,8 @@ from PySide6.QtCore import Qt, QUrl, QTimer, Signal, QItemSelectionModel, QProce
 from PySide6.QtGui import QColor, QPainter, QPen, QKeySequence, QShortcut, QPixmap, QPainterPath
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QSplitter,QListWidget,QLabel,QPushButton,QComboBox,QDoubleSpinBox,QFileDialog,QMessageBox,QSlider,QInputDialog,QCheckBox,QTabWidget,QScrollArea,QAbstractItemView,QSizePolicy)
 from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput,QVideoSink
-from editor_settings import load_settings,save_settings,background,VIDEO,IMAGE,lyric_schedule,lyric_position,countdown_for,export_text,uniform_font_size
+from editor_settings import load_settings,save_settings,background,VIDEO,IMAGE,lyric_schedule,lyric_position,countdown_for,export_text,uniform_font_size, audio_filter
+from project_library import read_presets, save_preset, atomic_json, STYLE_KEYS
 
 def read_peaks(path, bins=2400):
     with wave.open(str(path),"rb") as f:
@@ -24,32 +25,37 @@ class Timeline(QWidget):
     seek=Signal(float)
     edited=Signal(int,float,float)
     def __init__(self,editor):
-        super().__init__(); self.e=editor; self.setMinimumHeight(180); self.drag=None
-    def x(self,t): return 8+(t-self.e.left)*max(1,self.width()-16)/self.e.span
-    def t(self,x): return self.e.left+(x-8)*self.e.span/max(1,self.width()-16)
+        super().__init__(); self.e=editor; self.setMinimumHeight(235); self.drag=None
+    def x(self,t): return 96+(t-self.e.left)*max(1,self.width()-104)/self.e.span
+    def t(self,x): return self.e.left+(x-96)*self.e.span/max(1,self.width()-104)
     def paintEvent(self,event):
         p=QPainter(self); p.fillRect(self.rect(),QColor("#10151c"))
         e=self.e
         step=max(1,round(e.span/8))
         for t in range(int(e.left),int(e.left+e.span)+1,step):
             x=int(self.x(t)); p.setPen(QColor("#35404b")); p.drawLine(x,20,x,self.height()); p.setPen(QColor("#aab7c4")); p.drawText(x+2,15,str(t)+"s")
-        for peaks,y,color in [(e.peaks,46,"#8c79c8"),(e.vocal_peaks,83,"#36ad99")]:
+        for peaks,y,color in [(e.peaks,67,"#8c79c8"),(e.vocal_peaks,101,"#36ad99"),(e.beat_peaks,135,"#5b9bd5")]:
             p.setPen(QColor(color))
             for i,v in enumerate(peaks):
                 x=int(self.x(i*e.total/max(1,len(peaks))))
-                if 0<=x<=self.width(): p.drawLine(x,int(y-v*16),x,int(y+v*16))
+                if 96<=x<=self.width(): p.drawLine(x,int(y-v*16),x,int(y+v*16))
+        if e.video_path:
+            p.fillRect(max(96,int(self.x(0))),24,max(0,min(self.width(),int(self.x(e.total)))-max(96,int(self.x(0)))),20,QColor("#345366"))
         selected=set(e.selected_ids())
         for i,w in enumerate(e.words):
             x=int(self.x(w["start"])); right=int(self.x(w["end"]))
             if right<0 or x>self.width(): continue
-            y=108+30*(int(w.get("line") or 0)%2)
+            y=160+30*(int(w.get("line") or 0)%2)
             p.fillRect(x,y,max(2,right-x),26,QColor("#23966b" if i in selected else "#85533b" if e.bad(w) else "#394957"))
             p.setPen(QColor("#ffffff")); p.drawText(x+3,y+17,w["word"] if right-x>12 else "")
+        p.fillRect(0,20,94,self.height()-20,QColor("#20262e"))
+        p.setPen(QColor("#ced9e4"))
+        for label,y in [("Video",39),("Nhạc gốc",72),("Vocal",106),("Beat",140),("Lời 1",178),("Lời 2",208)]: p.drawText(8,y,label)
         p.setPen(QPen(QColor("#52efac"),2)); x=int(self.x(e.player.position()/1000)); p.drawLine(x,20,x,self.height())
     def mousePressEvent(self,event):
         x=event.position().x(); y=event.position().y()
-        if y>=108:
-            matches=[(i,w) for i,w in enumerate(self.e.words) if 108+30*(int(w.get("line") or 0)%2)<=y<134+30*(int(w.get("line") or 0)%2) and self.x(w["start"])-4<=x<=self.x(w["end"])+4]
+        if y>=160:
+            matches=[(i,w) for i,w in enumerate(self.e.words) if 160+30*(int(w.get("line") or 0)%2)<=y<186+30*(int(w.get("line") or 0)%2) and self.x(w["start"])-4<=x<=self.x(w["end"])+4]
             if matches:
                 i,w=min(matches,key=lambda pair:abs(self.x(pair[1]["start"])-x))
                 mode="start" if abs(x-self.x(w["start"]))<=6 else "end" if abs(x-self.x(w["end"]))<=6 else "move"
@@ -125,8 +131,8 @@ class Editor(QMainWindow):
         self.total=duration(self.p/"beat.wav")
         self.words,_=normalize_words(json.loads(raw.read_text(encoding="utf-8-sig")),self.total)
         self.history=[]; self.future=[]; self.dirty=False; self.index=0; self.left=0.; self.span=min(20.,self.total); self.updating=False; self.loop_range=None; self.tap_marks=[]; self.tap_ids=[]; self.export_process=None
-        self.peaks=[]; self.vocal_peaks=[]; self.settings=load_settings(self.p); self.video_path=None
-        self.setWindowTitle("Karaoke AI Studio V0.14.1 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
+        self.peaks=[]; self.vocal_peaks=[]; self.beat_peaks=[]; self.tone_process=None; self.tone_file=None; self.settings=load_settings(self.p); self.video_path=None
+        self.setWindowTitle("Karaoke AI Studio V0.15 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
         self.player=QMediaPlayer(self); self.audio=QAudioOutput(self); self.player.setAudioOutput(self.audio)
         self.video=QMediaPlayer(self); self.sink=QVideoSink(self); self.video.setVideoSink(self.sink); self.sink.videoFrameChanged.connect(self.video_frame)
         self.video.errorOccurred.connect(lambda *a:self.statusBar().showMessage("Lỗi video nền: "+self.video.errorString()))
@@ -144,7 +150,7 @@ class Editor(QMainWindow):
         self.preview=Preview(self); ml.addWidget(self.preview,1)
         controls=QHBoxLayout(); ml.addLayout(controls); button(controls,"Phát / dừng",self.toggle); button(controls,"Nghe đoạn đã chọn",self.listen)
         self.time_label=QLabel("0.00s"); controls.addWidget(self.time_label)
-        self.audio_select=QComboBox(); self.audio_select.addItems(["Nhạc gốc","Vocal","Beat"]); controls.addWidget(self.audio_select); self.audio_select.currentIndexChanged.connect(self.change_audio)
+        self.audio_select=QComboBox(); self.audio_select.addItems(["Nhạc gốc","Vocal","Beat","Beat đổi tone"]); controls.addWidget(self.audio_select); self.audio_select.currentIndexChanged.connect(self.change_audio)
         tabs=QTabWidget(); tabs.setMinimumWidth(250); split.addWidget(tabs)
         def tab(name):
             scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setMinimumHeight(0)
@@ -183,13 +189,14 @@ class Editor(QMainWindow):
         rl=tab("Mẫu")
         for name,font,size,active,inactive in [("Vàng cổ điển","Arial",64,"#FFDD00","#FFFFFF"),("Xanh hiện đại","Arial",70,"#34D399","#FFFFFF"),("Song ca hồng","Arial",68,"#FF83BC","#FFFFFF"),("Chữ lớn dễ đọc","Arial",88,"#FFE45E","#FFFFFF")]:
             button(rl,name,lambda checked=False,f=font,z=size,a=active,b=inactive:self.preset(f,z,a,b))
+        button(rl,"Lưu mẫu cá nhân",self.store_preset); button(rl,"Áp dụng mẫu cá nhân",self.use_preset)
         rl.addStretch(); split.setSizes([240,700,290])
-        lower=QWidget(); lower.setMinimumHeight(225); lower_layout=QVBoxLayout(lower); lower_layout.setContentsMargins(0,0,0,0); lower_layout.setSpacing(3); vertical_split.addWidget(lower)
+        lower=QWidget(); lower.setMinimumHeight(275); lower_layout=QVBoxLayout(lower); lower_layout.setContentsMargins(0,0,0,0); lower_layout.setSpacing(3); vertical_split.addWidget(lower)
         nav=QHBoxLayout(); lower_layout.addLayout(nav)
         button(nav,"− Thu nhỏ",lambda:self.zoom(1.5)); button(nav,"+ Phóng to",lambda:self.zoom(1/1.5))
         self.scroll=QSlider(Qt.Orientation.Horizontal); self.scroll.setRange(0,max(0,round((self.total-self.span)*100))); nav.addWidget(self.scroll,1)
         self.scroll.valueChanged.connect(self.scroll_changed)
-        self.timeline=Timeline(self); lower_layout.addWidget(self.timeline,1); vertical_split.setStretchFactor(0,3); vertical_split.setStretchFactor(1,1); vertical_split.setSizes([480,245]); self.timeline.selected.connect(self.select_from_timeline); self.lst.itemSelectionChanged.connect(self.timeline.update); self.timeline.seek.connect(self.seek); self.timeline.edited.connect(self.edit)
+        self.timeline=Timeline(self); lower_layout.addWidget(self.timeline,1); vertical_split.setStretchFactor(0,3); vertical_split.setStretchFactor(1,1); vertical_split.setSizes([430,295]); self.timeline.selected.connect(self.select_from_timeline); self.lst.itemSelectionChanged.connect(self.timeline.update); self.timeline.seek.connect(self.seek); self.timeline.edited.connect(self.edit)
         self.player.positionChanged.connect(self.tick)
         self.player.errorOccurred.connect(lambda *args:self.statusBar().showMessage("Lỗi phát: "+self.player.errorString()))
         self.stop_at=None
@@ -198,7 +205,46 @@ class Editor(QMainWindow):
         self.refresh(); self.select(0); self.change_audio(0)
         self.apply_background(); self.player.playbackStateChanged.connect(self.sync_video_state)
         self.repaint_timer=QTimer(self); self.repaint_timer.setInterval(33); self.repaint_timer.timeout.connect(self.preview.update); self.repaint_timer.start()
+        self.autosave_timer=QTimer(self); self.autosave_timer.setInterval(30000); self.autosave_timer.timeout.connect(self.autosave); self.autosave_timer.start()
+        self.offer_recovery()
         QTimer.singleShot(100,self.load_peaks)
+    def autosave(self):
+        if not self.dirty or self.export_process is not None or self.tap_ids: return
+        try:
+            atomic_json(self.p/"editor_recovery.json",{"words":self.words,"settings":self.settings})
+            self.statusBar().showMessage("Đã lưu bản khôi phục tự động.")
+        except OSError as e: self.statusBar().showMessage("Không lưu được bản khôi phục: "+str(e))
+    def offer_recovery(self):
+        f=self.p/"editor_recovery.json"
+        if not f.exists(): return
+        if QMessageBox.question(self,"Khôi phục","Có bản chỉnh sửa tự động chưa lưu. Khôi phục?")!=QMessageBox.StandardButton.Yes: return
+        try:
+            from studio import normalize_words
+            data=json.loads(f.read_text(encoding="utf-8")); self.words,_=normalize_words(data["words"],self.total)
+            self.settings.update({k:v for k,v in data["settings"].items() if k in self.settings})
+            self.sync_style_controls(); self.dirty=True; self.refresh(); self.select(0); self.apply_background()
+        except (OSError,ValueError,KeyError,TypeError) as e: QMessageBox.warning(self,"Khôi phục",str(e))
+    def sync_style_controls(self):
+        for k,spin in self.style_spins.items():
+            spin.blockSignals(True); spin.setValue(self.settings[k]); spin.blockSignals(False)
+        self.ratio.blockSignals(True); self.ratio.setChecked(self.settings["vertical"]); self.ratio.blockSignals(False)
+        self.mode.blockSignals(True); self.mode.setCurrentIndex(["solid","image","video","original"].index(self.settings["mode"])); self.mode.blockSignals(False)
+        self.preview.update()
+    def store_preset(self):
+        name,ok=QInputDialog.getText(self,"Lưu mẫu","Tên mẫu thiết kế:")
+        if not ok or not name.strip(): return
+        try:
+            if name.strip() in read_presets() and QMessageBox.question(self,"Ghi đè","Thay thế mẫu cùng tên?")!=QMessageBox.StandardButton.Yes: return
+            save_preset(name.strip(),self.settings); self.statusBar().showMessage("Đã lưu mẫu cá nhân.")
+        except (OSError,ValueError) as e: QMessageBox.warning(self,"Mẫu",str(e))
+    def use_preset(self):
+        try:
+            data=read_presets()
+            if not data: return QMessageBox.information(self,"Mẫu","Chưa có mẫu cá nhân.")
+            name,ok=QInputDialog.getItem(self,"Mẫu cá nhân","Chọn mẫu:",sorted(data),0,False)
+            if ok:
+                self.settings.update({k:v for k,v in data[name].items() if k in STYLE_KEYS}); self.sync_style_controls(); self.dirty=True
+        except (OSError,ValueError) as e: QMessageBox.warning(self,"Mẫu",str(e))
     def set_position(self,x,y):
         for k,value in (("x",max(15,min(85,x))),("y",max(25,min(95,y)))):
             self.setting(k,value); self.style_spins[k].blockSignals(True); self.style_spins[k].setValue(value); self.style_spins[k].blockSignals(False)
@@ -213,7 +259,7 @@ class Editor(QMainWindow):
             self.statusBar().showMessage("Đã xuất ASS, LRC, SRT.")
         except (OSError,ValueError) as e: QMessageBox.critical(self,"Xuất phụ đề",str(e))
     def export_video(self):
-        if self.export_process is not None: return
+        if self.export_process is not None or self.tone_process is not None: return
         if self.tap_ids: return QMessageBox.information(self,"Xuất MP4","Hoàn tất hoặc hủy ghi nhịp trước.")
         if QMessageBox.question(self,"Duyệt karaoke","Bạn đã kiểm tra lời và nhịp, đồng ý lưu dự án và xuất MP4 beat?")!=QMessageBox.StandardButton.Yes: return
         if not self.save(): return
@@ -298,6 +344,7 @@ class Editor(QMainWindow):
         self.size_spin.blockSignals(True); self.size_spin.setValue(size); self.size_spin.blockSignals(False)
     def setting(self,k,v):
         self.settings[k]=v; self.dirty=True; self.preview.update()
+        if k=="tone" and self.audio_select.currentIndex()==3: self.audio_select.setCurrentIndex(2)
     def set_mode(self,i):
         self.setting("mode",["solid","image","video","original"][i]); self.apply_background()
     def choose_background(self):
@@ -340,7 +387,7 @@ class Editor(QMainWindow):
         if state==QMediaPlayer.PlaybackState.PlayingState: self.video.play()
         else: self.video.pause()
     def load_peaks(self):
-        for attr,path in [("peaks",self.p/"source.wav"),("vocal_peaks",self.p/"htdemucs/source/vocals.wav")]:
+        for attr,path in [("peaks",self.p/"source.wav"),("vocal_peaks",self.p/"htdemucs/source/vocals.wav"),("beat_peaks",self.p/"beat.wav")]:
             try: setattr(self,attr,read_peaks(path))
             except (OSError,wave.Error): pass
         self.timeline.update()
@@ -379,18 +426,51 @@ class Editor(QMainWindow):
             if self.src.exists(): shutil.copyfile(self.src,self.p/("words.reference.timeline_"+uuid.uuid4().hex+".json"))
             tmp=self.src.with_suffix(".tmp"); tmp.write_text(json.dumps(self.words,ensure_ascii=False,indent=2),encoding="utf-8"); os.replace(tmp,self.src)
             save_settings(self.p,self.settings)
+            (self.p/"editor_recovery.json").unlink(missing_ok=True)
             self.dirty=False; self.statusBar().showMessage("Đã lưu timing và thiết kế."); return True
         except (OSError,ValueError) as e: QMessageBox.critical(self,"Lưu",str(e)); return False
     def closeEvent(self,event):
-        if self.export_process is not None: event.ignore(); return
+        if self.export_process is not None or self.tone_process is not None: event.ignore(); return
         if self.dirty:
             answer=QMessageBox.question(self,"Thoát","Thoát và bỏ thay đổi chưa lưu?")
             if answer!=QMessageBox.StandardButton.Yes: event.ignore(); return
+            (self.p/"editor_recovery.json").unlink(missing_ok=True)
         self.player.stop(); self.video.stop(); event.accept()
     def change_audio(self,i):
+        if i==3:
+            if self.tone_process is not None: return
+            tone=self.settings["tone"]
+            if not tone:
+                self.audio_select.setCurrentIndex(2); return
+            self.stop_loop(); self.player.stop()
+            source=self.p/"beat.wav"; stamp=source.stat().st_mtime_ns
+            target=self.p/f"beat_tone_{tone}_{stamp}.wav"
+            if target.exists():
+                self.player.setSource(QUrl.fromLocalFile(str(target.resolve()))); return
+            self.tone_file=target; self.tone_temp=target.with_name(uuid.uuid4().hex+".wav")
+            self.tone_process=QProcess(self); self.tone_process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+            self.tone_process.readyReadStandardOutput.connect(lambda: self.tone_process.readAllStandardOutput() if self.tone_process else None)
+            self.tone_process.finished.connect(self.tone_finished)
+            self.tone_process.errorOccurred.connect(self.tone_error)
+            self.audio_select.setEnabled(False)
+            self.statusBar().showMessage("Đang tạo beat đổi tone để nghe thử…")
+            self.tone_process.start("ffmpeg",["-y","-i",str(source.resolve()),"-af",audio_filter(tone),"-c:a","pcm_s16le",str(self.tone_temp.resolve())]); return
         path=[self.p/"source.wav",self.p/"htdemucs/source/vocals.wav",self.p/"beat.wav"][i]
         if not path.exists(): self.statusBar().showMessage("Thiếu file âm thanh."); return
         self.loop_range=None; self.stop_at=None; self.player.stop(); self.player.setSource(QUrl.fromLocalFile(str(path.resolve())))
+    def tone_error(self,error):
+        if self.tone_process and self.tone_process.state()==QProcess.ProcessState.NotRunning: self.tone_finished(1,None)
+    def tone_finished(self,code,status):
+        if self.tone_process is None: return
+        self.tone_process.deleteLater(); self.tone_process=None; self.audio_select.setEnabled(True)
+        try:
+            if code!=0: raise RuntimeError("Không tạo được beat đổi tone.")
+            os.replace(self.tone_temp,self.tone_file)
+            self.player.setSource(QUrl.fromLocalFile(str(self.tone_file.resolve())))
+            self.statusBar().showMessage("Beat đổi tone sẵn sàng. Nhấn Phát.")
+        except (OSError,RuntimeError) as e:
+            self.statusBar().showMessage(str(e)); self.audio_select.setCurrentIndex(2)
+        finally: self.tone_temp.unlink(missing_ok=True)
     def toggle(self):
         self.stop_at=None; self.loop_range=None
         if self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState: self.player.pause()
