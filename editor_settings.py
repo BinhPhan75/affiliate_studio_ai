@@ -1,5 +1,6 @@
 """Shared local preview/export settings, no GUI or AI dependencies."""
 import json, math, os, uuid
+from functools import lru_cache
 from pathlib import Path
 DEFAULT={"mode":"solid","path":"","vertical":False,"countdown":5,"font":"Arial","size":64,"auto_fit":False,"active":"#FFDD00","inactive":"#FFFFFF","x":50,"y":85,"outline":4,"shadow":1,"brightness":100,"interlude":12,"tone":0}
 VIDEO={".mp4",".mov",".mkv",".avi",".webm",".m4v"}
@@ -18,6 +19,7 @@ def load_settings(project):
     s["font"]="".join(c for c in str(s["font"]) if c not in ",\r\n{}\\")[:80] or "Arial"
     for k,lo,hi in [("x",15,85),("y",25,95),("outline",0,12),("shadow",0,12),("brightness",20,150),("interlude",0,60),("tone",-6,6)]:
         s[k]=max(lo,min(hi,int(s[k])))
+    s["x"]=50  # All lyric rows are horizontally centered.
     for k in ("active","inactive"):
         v=str(s[k])
         if len(v)!=7 or v[0]!="#" or any(c not in "0123456789abcdefABCDEF" for c in v[1:]): raise ValueError("Màu không hợp lệ.")
@@ -57,7 +59,7 @@ def lyric_groups(words):
     return groups
 
 def lyric_schedule(words,settings):
-    groups=lyric_groups(words)
+    groups=display_groups(words,settings)
     starts=[round(float(g[0]["start"])*100) for g in groups]
     ends=[round(float(g[-1]["end"])*100) for g in groups]
     shows=[]; breaks=[]
@@ -77,7 +79,7 @@ def lyric_position(w,h,i,settings,font_size=None):
     fs=settings["size"] if font_size is None else font_size
     gap=lyric_gap(settings,fs)
     # Preserve the existing bottom-row anchor for saved projects.
-    return round(w*settings["x"]/100),round(h*settings["y"]/100)-(gap if i%2==0 else 0)
+    return round(w/2),round(h*settings["y"]/100)-(gap if i%2==0 else 0)
 
 def countdown_y(h,settings,font_size):
     return max(70,lyric_position(0,h,0,settings,font_size)[1]-round(font_size*1.10)-12)
@@ -104,23 +106,71 @@ def export_text(words,folder):
     (p/"lyrics.lrc").write_text("\n".join(lrc)+"\n",encoding="utf-8")
     (p/"lyrics.srt").write_text("\n".join(srt)+"\n",encoding="utf-8")
 
+@lru_cache(maxsize=8192)
+def text_width(text,font,size):
+    """Measure bold text in output pixels using Windows GDI; portable fallback."""
+    if os.name=="nt":
+        import ctypes
+        from ctypes import wintypes as wt
+        gdi=ctypes.WinDLL("gdi32",use_last_error=True)
+        gdi.CreateCompatibleDC.argtypes=[wt.HDC]
+        gdi.CreateCompatibleDC.restype=wt.HDC
+        gdi.CreateFontW.argtypes=[ctypes.c_int]*5+[wt.DWORD]*8+[wt.LPCWSTR]
+        gdi.CreateFontW.restype=wt.HFONT
+        gdi.SelectObject.argtypes=[wt.HDC,wt.HGDIOBJ]
+        gdi.SelectObject.restype=wt.HGDIOBJ
+        gdi.GetTextExtentPoint32W.argtypes=[wt.HDC,wt.LPCWSTR,ctypes.c_int,ctypes.POINTER(wt.SIZE)]
+        gdi.GetTextExtentPoint32W.restype=wt.BOOL
+        gdi.DeleteObject.argtypes=[wt.HGDIOBJ]
+        gdi.DeleteDC.argtypes=[wt.HDC]
+        dc=gdi.CreateCompatibleDC(None)
+        if dc:
+            handle=gdi.CreateFontW(-size,0,0,0,700,0,0,0,1,0,0,0,0,font)
+            try:
+                if handle:
+                    old=gdi.SelectObject(dc,handle)
+                    try:
+                        result=wt.SIZE()
+                        if gdi.GetTextExtentPoint32W(dc,text,len(text.encode("utf-16-le"))//2,ctypes.byref(result)):
+                            return result.cx
+                    finally:
+                        if old: gdi.SelectObject(dc,old)
+            finally:
+                if handle: gdi.DeleteObject(handle)
+                gdi.DeleteDC(dc)
+    import unicodedata
+    return size*sum(0 if unicodedata.combining(ch) else 0.35 if ch.isspace() else 1.05 if unicodedata.east_asian_width(ch) in ("W","F") else 0.70 for ch in unicodedata.normalize("NFC",text))
+
+def safe_width(settings,width):
+    return max(1,width-2*(40+settings.get("outline",4)+settings.get("shadow",1)))
+
 def actual_font_size(words,settings,width):
-    """Respect manual size; optionally fit all lyric lines to one shared size."""
+    """Keep the requested size; only shrink for a single unbreakable word."""
     requested=max(24,min(160,int(settings["size"])))
     if not settings.get("auto_fit",False): return requested
-    import unicodedata
-    def weight(text):
-        total=0.0
-        for c in unicodedata.normalize("NFC",text):
-            if unicodedata.combining(c): continue
-            if c.isspace(): total+=0.38
-            elif unicodedata.east_asian_width(c) in ("W","F"): total+=1.12
-            else: total+=0.92
-        return total
-    longest=max((weight(" ".join(str(v["word"]).strip() for v in group)) for group in lyric_groups(words)),default=1.0)
-    x=width*settings["x"]/100
-    available=max(1,2*min(x,width-x)-80-2*settings.get("outline",4)-settings.get("shadow",1)*2)
-    return max(1,min(requested,int(available/max(1,longest))))
+    font=settings["font"]
+    limit=safe_width(settings,width)
+    longest=max((text_width(str(v["word"]).strip(),font,requested) for v in words),default=1)
+    return max(1,min(requested,int(requested*limit/max(1,longest))))
 
-# Compatibility for other callers.
+def display_groups(words,settings):
+    """Wrap at word boundaries, never modify stored lyrics or timestamps."""
+    width=1080 if settings.get("vertical") else 1920
+    fs=actual_font_size(words,settings,width)
+    limit=safe_width(settings,width)
+    font=settings["font"]
+    out=[]
+    for group in lyric_groups(words):
+        row=[]
+        for word in group:
+            trial=row+[word]
+            text=" ".join(str(v["word"]).strip() for v in trial)
+            if row and text_width(text,font,fs)>limit:
+                out.append(row)
+                row=[word]
+            else:
+                row=trial
+        if row: out.append(row)
+    return out
+
 uniform_font_size=actual_font_size
