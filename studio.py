@@ -175,7 +175,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.14.1"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.15"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -194,7 +194,7 @@ class Studio:
         ttk.Checkbutton(frame,text="Tôi có quyền xử lý nhạc, lời và hình nền",variable=self.rights).pack(anchor="w",pady=10)
         ttk.Checkbutton(frame,text="Video dọc 9:16 (bỏ chọn: 16:9)",variable=self.vertical).pack(anchor="w")
         self.buttons=[]
-        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Mở lại dự án đã xử lý",self.reopen),("Đổi tên dự án hiện tại",self.rename_project),("2. Nhập / chỉnh lời chuẩn và đồng bộ",self.lyrics_editor),("Nghe nhạc gốc",self.listen_original),("Mở thư mục dự án",self.open_folder),("Chỉnh thời gian từng chữ / toàn bài",self.timing_editor),("Mở Studio timeline (Qt)",self.open_timeline),("3. Tạo bản kiểm tra có giọng ca sĩ",lambda:self.render(preview=True)),("Mở video kiểm tra",self.open_preview),("4. Duyệt nhịp và xuất karaoke MP4",self.render)]:
+        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Thư viện dự án / xuất hàng loạt",self.library),("Mở lại dự án đã xử lý",self.reopen),("Đổi tên dự án hiện tại",self.rename_project),("2. Nhập / chỉnh lời chuẩn và đồng bộ",self.lyrics_editor),("Nghe nhạc gốc",self.listen_original),("Mở thư mục dự án",self.open_folder),("Chỉnh thời gian từng chữ / toàn bài",self.timing_editor),("Mở Studio timeline (Qt)",self.open_timeline),("3. Tạo bản kiểm tra có giọng ca sĩ",lambda:self.render(preview=True)),("Mở video kiểm tra",self.open_preview),("4. Duyệt nhịp và xuất karaoke MP4",self.render)]:
             b=ttk.Button(frame,text=title,command=fn); b.pack(fill="x",pady=5); self.buttons.append(b)
         ttk.Label(frame,textvariable=self.status,wraplength=720).pack(anchor="w",pady=12)
         self.progress=ttk.Progressbar(frame,mode="determinate",maximum=100)
@@ -359,9 +359,39 @@ class Studio:
             if not words: raise RuntimeError("Không nhận diện được lời; cần nhập words.json thủ công.")
             (project/"words.json").write_text(json.dumps(words,ensure_ascii=False,indent=2),encoding="utf-8")
         self.task(work)
-    def reopen(self):
+    def library(self):
         if self.busy: return
-        selected=filedialog.askdirectory(initialdir=str(ROOT),title="Chọn thư mục dự án chứa beat.wav và words.json")
+        from project_library import projects
+        win=tk.Toplevel(self.root); win.title("Thư viện dự án — V0.15"); win.geometry("850x500"); win.transient(self.root); win.grab_set()
+        paths=projects()
+        ttk.Label(win,text="Chọn một bài để mở hoặc nhiều bài đã duyệt để xuất MP4 tuần tự.").pack(anchor="w",padx=12,pady=8)
+        tree=ttk.Treeview(win,columns=("name","status"),show="headings",selectmode="extended")
+        tree.heading("name",text="Tên bài hát"); tree.heading("status",text="Trạng thái"); tree.column("name",width=480); tree.column("status",width=260)
+        tree.pack(fill="both",expand=True,padx=12)
+        for i,p in enumerate(paths):
+            state="Đã xuất" if (p/"karaoke.mp4").exists() or (p/"karaoke_vertical.mp4").exists() else "Đã có lời chuẩn" if (p/"words.reference.json").exists() else "Đã nhận diện AI"
+            tree.insert("","end",iid=str(i),values=(p.name,state))
+        def open_selected():
+            ids=tree.selection()
+            if len(ids)!=1: return messagebox.showinfo("Thư viện","Chọn đúng một bài.",parent=win)
+            p=paths[int(ids[0])]; win.destroy(); self.reopen(str(p))
+        def batch_selected():
+            ids=tree.selection()
+            if not ids: return messagebox.showinfo("Thư viện","Chọn ít nhất một bài.",parent=win)
+            chosen=[paths[int(i)] for i in ids]
+            if not messagebox.askyesno("Duyệt xuất hàng loạt",f"Xác nhận đã kiểm tra lời, nhịp, quyền sử dụng của {len(chosen)} bài? File MP4 có sẵn sẽ được bỏ qua.",parent=win): return
+            win.destroy(); self.project=chosen[0]
+            def work():
+                self.stage("Xuất MP4 hàng loạt")
+                run([sys.executable,Path(__file__).with_name("project_library.py"),*[str(p) for p in chosen]],on_line=self.emit)
+            self.task(work)
+        bar=ttk.Frame(win); bar.pack(fill="x",padx=12,pady=10)
+        ttk.Button(bar,text="Mở dự án",command=open_selected).pack(side="left")
+        ttk.Button(bar,text="Xuất hàng loạt",command=batch_selected).pack(side="right")
+        tree.bind("<Double-1>",lambda e:open_selected())
+    def reopen(self, selected=None):
+        if self.busy: return
+        if selected is None: selected=filedialog.askdirectory(initialdir=str(ROOT),title="Chọn thư mục dự án chứa beat.wav và words.json")
         if not selected: return
         p=Path(selected)
         if not (p/"beat.wav").is_file() or not (p/"words.json").is_file():
