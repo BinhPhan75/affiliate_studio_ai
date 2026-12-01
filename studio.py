@@ -71,6 +71,53 @@ def normalize_words(words, total):
         previous=end
     return result,changed
 
+def suspicious_first_word(words):
+    if len(words)<4 or words[0].get("timing_source") in ("manual","asr_opening_repair"): return False
+    a,b=words[:2]
+    length=float(a["end"])-float(a["start"])
+    gap=float(b["start"])-float(a["end"])
+    score=float(a.get("score",1))
+    return (length>3 and (score<0.2 or length>8)) or (score<0.2 and gap>3)
+
+def repair_first_word(words, raw):
+    """Only use a uniquely corroborated ASR opening; never shift other words."""
+    if not suspicious_first_word(words): return words, "not_needed"
+    from lyrics_align import key
+    expected=[key(x["word"]) for x in words[:4]]
+    if not all(expected): return words, "unresolved"
+    # Require an exact opening sequence and independent timing agreement on
+    # the following three words. Never invent a timestamp from a fixed offset.
+    candidates=[]
+    for i in range(len(raw)-3):
+        block=raw[i:i+4]
+        try:
+            if [key(x["word"]) for x in block]!=expected: continue
+            if any(abs(float(block[j]["start"])-float(words[j]["start"]))>0.8 for j in (1,2,3)): continue
+            a,b=float(block[0]["start"]),float(block[0]["end"])
+            next_start=float(words[1]["start"])
+            if not (math.isfinite(a) and math.isfinite(b) and 0<=a<b<=next_start and 0.08<=b-a<=3 and next_start-a<=4): continue
+            candidates.append((a,b))
+        except (KeyError,TypeError,ValueError): continue
+    if len(candidates)!=1: return words, "unresolved"
+    a,b=candidates[0]
+    result=[dict(x) for x in words]
+    result[0].update(start=a,end=b,timing_source="asr_opening_repair",original_start=words[0]["start"],original_end=words[0]["end"])
+    return result,"repaired"
+
+def check_opening(project, words, log):
+    if not suspicious_first_word(words): return words,"not_needed"
+    # Prefer the original Whisper recognition, then the optional VietLyrics result.
+    for name in ("words.json","words.vietlyrics.json"):
+        try:
+            raw=json.loads((project/name).read_text(encoding="utf-8-sig"))
+            repaired,status=repair_first_word(words,raw)
+            if status=="repaired":
+                log(f"Chỉ sửa chữ đầu: {words[0]['start']:.2f}s → {repaired[0]['start']:.2f}s (đối chiếu {name}).")
+                return repaired,status
+        except (OSError,ValueError,TypeError,KeyError): pass
+    log("Cảnh báo: chữ đầu có timestamp bất thường; chưa tìm được mốc đối chiếu đủ tin cậy. Chỉnh riêng chữ đầu bằng trình timing.")
+    return words,"unresolved"
+
 def make_ass(words, path, vertical):
     w,h = (1080,1920) if vertical else (1920,1080)
     header = f"""[Script Info]
@@ -144,7 +191,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.10"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.10.1"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -495,8 +542,13 @@ class Studio:
                     expected=[w for w,_ in tokens(text)]
                     if [key(w) for w in expected]!=[key(w["word"]) for w in words]:
                         raise ValueError("Thiếu hoặc sai thứ tự từ so với lời chuẩn. Không ghi đè kết quả cũ.")
+                if acoustic:
+                    words,opening_status=check_opening(p,words,self.emit)
+                    words,extra_changed=normalize_words(words,total)
+                else:
+                    opening_status="not_checked"
                 warnings=[i+1 for i,w in enumerate(words) if w["end"]-w["start"]<0.08 or w["end"]-w["start"]>3 or ("score" in w and w["score"]<0.2)]
-                report={"method":selected_method,"word_count":len(words),"review_word_indices":warnings,"note":"Cảnh báo heuristic, không phải độ chính xác đo được."}
+                report={"method":selected_method,"opening_status":opening_status,"word_count":len(words),"review_word_indices":warnings,"note":"Cảnh báo heuristic, không phải độ chính xác đo được."}
                 (p/"alignment_report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
                 self.emit(f"Cần kiểm tra {len(warnings)} từ có thời lượng hoặc điểm âm học bất thường.")
                 dest=p/"words.reference.json"
@@ -564,7 +616,7 @@ class Studio:
             b=simpledialog.askfloat("Timing","Kết thúc (giây)",initialvalue=x["end"],parent=win)
             if b is None: return
             if not 0<=a<b<=total: return messagebox.showerror("Timing","Thời gian không hợp lệ.",parent=win)
-            x.update(word=s,start=a,end=b); refresh()
+            x.update(word=s,start=a,end=b); x["timing_source"]="manual"; refresh()
         def save():
             try:
                 for i,x in enumerate(words):
@@ -624,6 +676,25 @@ class Studio:
             messagebox.showerror("Kiểm tra","Cần xử lý bài hát và xác nhận quyền trước khi render."); return
         if not (p/"source.wav").is_file():
             return messagebox.showerror("Kiểm tra","Thiếu source.wav (nhạc gốc).")
+        # Repair existing projects before calculating the preview signature.
+        ref_path=p/"words.reference.json"
+        if preview and ref_path.is_file():
+            try:
+                original=json.loads(ref_path.read_text(encoding="utf-8-sig"))
+                repaired,opening_status=check_opening(p,original,lambda msg: self.events.put(("log",msg)))
+                if opening_status=="repaired":
+                    repaired,_=normalize_words(repaired,duration(p/"beat.wav"))
+                    backup=p/("words.reference.before_opening_"+uuid.uuid4().hex+".json")
+                    shutil.copyfile(ref_path,backup)
+                    tmp=ref_path.with_suffix(".repair.tmp")
+                    tmp.write_text(json.dumps(repaired,ensure_ascii=False,indent=2),encoding="utf-8")
+                    os.replace(tmp,ref_path)
+                    messagebox.showinfo("Đồng bộ chữ đầu",f"Đã đối chiếu và sửa riêng chữ đầu: {original[0]['start']:.2f}s → {repaired[0]['start']:.2f}s. Hãy nghe lại bản kiểm tra.")
+                elif opening_status=="unresolved":
+                    if messagebox.askyesno("Kiểm tra chữ đầu", "Timestamp chữ đầu bất thường, chưa đủ căn cứ tự sửa. Mở trình chỉnh thời gian để nghe và sửa riêng chữ đầu?"):
+                        return self.timing_editor()
+            except (OSError,ValueError,KeyError,TypeError) as e:
+                return messagebox.showerror("Kiểm tra chữ đầu",str(e))
         preview_file=p/("preview_original_vertical.mp4" if vertical else "preview_original.mp4")
         marker=p/("preview_vertical.json" if vertical else "preview.json")
         try:
