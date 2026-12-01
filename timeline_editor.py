@@ -1,11 +1,11 @@
 """Optional Qt timeline editor; retains the existing local AI processing window."""
 import sys, json, math, shutil, wave, array, copy, os, uuid
 from pathlib import Path
-from PySide6.QtCore import Qt, QUrl, QTimer, Signal, QItemSelectionModel
-from PySide6.QtGui import QColor, QPainter, QPen, QKeySequence, QShortcut, QPixmap
+from PySide6.QtCore import Qt, QUrl, QTimer, Signal, QItemSelectionModel, QProcess
+from PySide6.QtGui import QColor, QPainter, QPen, QKeySequence, QShortcut, QPixmap, QPainterPath
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QSplitter,QListWidget,QLabel,QPushButton,QComboBox,QDoubleSpinBox,QFileDialog,QMessageBox,QSlider,QInputDialog,QCheckBox,QTabWidget,QScrollArea,QAbstractItemView,QSizePolicy)
 from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput,QVideoSink
-from editor_settings import load_settings,save_settings,background,VIDEO,IMAGE
+from editor_settings import load_settings,save_settings,background,VIDEO,IMAGE,lyric_schedule,lyric_position,countdown_for,export_text
 
 def read_peaks(path, bins=2400):
     with wave.open(str(path),"rb") as f:
@@ -63,7 +63,7 @@ class Timeline(QWidget):
 
 class Preview(QWidget):
     def __init__(self,e):
-        super().__init__(); self.e=e; self.image=QPixmap(); self.setMinimumHeight(180)
+        super().__init__(); self.e=e; self.image=QPixmap(); self.setMinimumHeight(180); self.drag_origin=None; self.frame_area=None
     def paintEvent(self,event):
         from PySide6.QtCore import QRectF
         from PySide6.QtGui import QFont
@@ -71,40 +71,51 @@ class Preview(QWidget):
         e=self.e; ratio=9/16 if e.settings["vertical"] else 16/9
         w=min(self.width(),self.height()*ratio); h=w/ratio
         x=(self.width()-w)/2; y=(self.height()-h)/2
-        area=QRectF(x,y,w,h); p.fillRect(area,QColor("#172338")); p.setClipRect(area)
+        area=QRectF(x,y,w,h); self.frame_area=area; p.fillRect(area,QColor("#172338")); p.setClipRect(area)
         if not self.image.isNull():
             src=self.image.scaled(round(w),round(h),Qt.AspectRatioMode.KeepAspectRatioByExpanding,Qt.TransformationMode.SmoothTransformation)
             p.drawPixmap(round(x+(w-src.width())/2),round(y+(h-src.height())/2),src)
-        t=e.player.position()/1000
-        groups=[]
-        for word in e.words:
-            if not groups or groups[-1][-1].get("line")!=word.get("line") or (word.get("line") is None and (len(groups[-1])>=8 or word["start"]-groups[-1][-1]["end"]>1.5)): groups.append([])
-            groups[-1].append(word)
-        starts=[g[0]["start"] for g in groups]; ends=[g[-1]["end"] for g in groups]; shows=[]
-        for i,start in enumerate(starts):
-            show=max(0,start-max(4,e.settings["countdown"]))
-            if i: show=min(show,starts[i-1])
-            if i>=2: show=max(show,ends[i-2])
-            shows.append(show)
-        scale=w/(1080 if e.settings["vertical"] else 1920)
-        for i,g in enumerate(groups):
-            hold=max(ends[i],min(ends[i]+4,shows[i+2])) if i+2<len(groups) else ends[i]+2
-            if not shows[i]<=t<hold: continue
-            plain=" ".join(v["word"].strip() for v in g)
-            fs=min(e.settings["size"],max(18,int(((1080 if e.settings["vertical"] else 1920)-160)/(max(1,len(plain))*.72))))
-            f=QFont(e.settings["font"]); f.setBold(True); f.setPixelSize(max(8,round(fs*scale))); p.setFont(f)
-            fm=p.fontMetrics(); xx=x+(w-fm.horizontalAdvance(plain))/2; yy=y+h-(245 if i%2==0 else 145)*scale
-            for word in g:
-                text=word["word"].strip(); tw=fm.horizontalAdvance(text)
-                p.setPen(QColor("#101010")); p.drawText(round(xx+1),round(yy+1),text)
-                p.setPen(QColor(e.settings["inactive"])); p.drawText(round(xx),round(yy),text)
-                fraction=max(0,min(1,(t-word["start"])/max(.01,word["end"]-word["start"])))
-                if fraction:
-                    p.save(); p.setClipRect(QRectF(xx,yy-fm.ascent(),tw*fraction,fm.height()),Qt.ClipOperation.IntersectClip); p.setPen(QColor(e.settings["active"])); p.drawText(round(xx),round(yy),text); p.restore()
-                xx+=tw+fm.horizontalAdvance(" ")
-        if starts and 0<starts[0]-t<=e.settings["countdown"]:
-            f=QFont(e.settings["font"]); f.setBold(True); f.setPixelSize(max(16,round(64*scale))); p.setFont(f); p.setPen(QColor(e.settings["active"]))
-            p.drawText(QRectF(x,y+h-420*scale,w,90*scale),Qt.AlignmentFlag.AlignCenter,str(math.ceil(starts[0]-t)))
+        brightness=e.settings["brightness"]-100
+        if brightness:
+            c=QColor("#ffffff" if brightness>0 else "#000000"); c.setAlpha(min(255,round(abs(brightness)*2.55))); p.fillRect(area,c)
+        t=round(e.player.position()/10)
+        rw,rh=(1080,1920) if e.settings["vertical"] else (1920,1080)
+        scale=w/rw
+        for i,(g,start,end,show,hold,restart) in enumerate(lyric_schedule(e.words,e.settings)):
+            px,py=lyric_position(rw,rh,i,e.settings)
+            if show<=t<hold:
+                plain=" ".join(v["word"].strip() for v in g)
+                fs=min(e.settings["size"],max(18,int((2*min(px,rw-px)-80)/(max(1,len(plain))*.72))))
+                f=QFont(e.settings["font"]); f.setBold(True); f.setPixelSize(max(8,round(fs*scale))); p.setFont(f)
+                fm=p.fontMetrics(); xx=x+px*scale-fm.horizontalAdvance(plain)/2; yy=y+py*scale-fm.descent()
+                for word in g:
+                    text=word["word"].strip(); tw=fm.horizontalAdvance(text)
+                    shape=QPainterPath(); shape.addText(xx,yy,f,text)
+                    if e.settings["shadow"]:
+                        p.fillPath(shape.translated(e.settings["shadow"]*scale,e.settings["shadow"]*scale),QColor("#70000000"))
+                    if e.settings["outline"]:
+                        pen=QPen(QColor("#101010"),2*e.settings["outline"]*scale); pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin); p.strokePath(shape,pen)
+                    p.fillPath(shape,QColor(e.settings["inactive"]))
+                    frac=max(0,min(1,(t/100-word["start"])/max(.01,word["end"]-word["start"])))
+                    if frac:
+                        p.save(); p.setClipRect(QRectF(xx,yy-fm.ascent(),tw*frac,fm.height()),Qt.ClipOperation.IntersectClip); p.fillPath(shape,QColor(e.settings["active"])); p.restore()
+                    xx+=tw+fm.horizontalAdvance(" ")
+            if restart:
+                for ca,cb,count in countdown_for(start,show,e.settings["countdown"]):
+                    if ca<=t<cb:
+                        f=QFont(e.settings["font"]); f.setBold(True); f.setPixelSize(max(16,round(64*scale))); p.setFont(f); p.setPen(QColor(e.settings["active"]))
+                        cy=max(70,round(rh*e.settings["y"]/100)-205)
+                        p.drawText(QRectF(x+px*scale-w/2,y+(cy-64)*scale,w,64*scale),Qt.AlignmentFlag.AlignCenter,str(count))
+    def mousePressEvent(self,event):
+        if event.button()==Qt.MouseButton.LeftButton and self.frame_area and self.frame_area.contains(event.position()):
+            self.drag_origin=(event.position(),self.e.settings["x"],self.e.settings["y"])
+    def mouseMoveEvent(self,event):
+        if self.drag_origin and self.frame_area:
+            pos,x,y=self.drag_origin; delta=event.position()-pos
+            self.e.set_position(round(x+100*delta.x()/self.frame_area.width()),round(y+100*delta.y()/self.frame_area.height()))
+    def mouseReleaseEvent(self,event):
+        self.drag_origin=None
+
 class Editor(QMainWindow):
     def __init__(self,project):
         super().__init__()
@@ -113,9 +124,9 @@ class Editor(QMainWindow):
         raw=self.src if self.src.exists() else self.p/"words.json"
         self.total=duration(self.p/"beat.wav")
         self.words,_=normalize_words(json.loads(raw.read_text(encoding="utf-8-sig")),self.total)
-        self.history=[]; self.future=[]; self.dirty=False; self.index=0; self.left=0.; self.span=min(20.,self.total); self.updating=False; self.loop_range=None; self.tap_marks=[]; self.tap_ids=[]
+        self.history=[]; self.future=[]; self.dirty=False; self.index=0; self.left=0.; self.span=min(20.,self.total); self.updating=False; self.loop_range=None; self.tap_marks=[]; self.tap_ids=[]; self.export_process=None
         self.peaks=[]; self.vocal_peaks=[]; self.settings=load_settings(self.p); self.video_path=None
-        self.setWindowTitle("Karaoke AI Studio V0.13 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
+        self.setWindowTitle("Karaoke AI Studio V0.14 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
         self.player=QMediaPlayer(self); self.audio=QAudioOutput(self); self.player.setAudioOutput(self.audio)
         self.video=QMediaPlayer(self); self.sink=QVideoSink(self); self.video.setVideoSink(self.sink); self.sink.videoFrameChanged.connect(self.video_frame)
         self.video.errorOccurred.connect(lambda *a:self.statusBar().showMessage("Lỗi video nền: "+self.video.errorString()))
@@ -123,7 +134,7 @@ class Editor(QMainWindow):
         toolbar=QHBoxLayout(); layout.addLayout(toolbar)
         def button(row,text,fn):
             b=QPushButton(text); b.clicked.connect(fn); row.addWidget(b); return b
-        button(toolbar,"Lưu timing",self.save); button(toolbar,"Hoàn tác",self.undo); button(toolbar,"Làm lại",self.redo)
+        button(toolbar,"Lưu timing",self.save); button(toolbar,"Xuất phụ đề",self.export_subtitles); button(toolbar,"Xuất MP4",self.export_video); button(toolbar,"Hoàn tác",self.undo); button(toolbar,"Làm lại",self.redo)
         button(toolbar,"Về chữ đầu",lambda:self.select(0,True)); button(toolbar,"Chữ nghi sai tiếp theo",self.next_bad)
         toolbar.addStretch(); button(toolbar,"Toàn màn hình (F11)",self.toggle_fullscreen)
         vertical_split=QSplitter(Qt.Orientation.Vertical); layout.addWidget(vertical_split,1); vertical_split.setChildrenCollapsible(False)
@@ -161,10 +172,13 @@ class Editor(QMainWindow):
         button(rl,"Chọn ảnh / video nền",self.choose_background)
         button(rl,"Import video gốc",self.import_original)
         self.ratio=QCheckBox("Video dọc 9:16"); self.ratio.setChecked(self.settings["vertical"]); rl.addWidget(self.ratio); self.ratio.toggled.connect(lambda v:self.setting("vertical",v))
-        for label,k,lo,hi in [("Đếm ngược (giây)","countdown",0,10),("Cỡ chữ","size",24,100)]:
+        self.style_spins={}
+        for label,k,lo,hi in [("Đếm ngược (giây)","countdown",0,10),("Cỡ chữ","size",24,100),("Vị trí ngang (%)","x",15,85),("Vị trí dọc (%)","y",25,95),("Viền chữ","outline",0,12),("Bóng chữ","shadow",0,12),("Độ sáng nền (%)","brightness",20,150),("Nhạc dạo tối thiểu (0 = tắt)","interlude",0,60),("Đổi tone khi xuất (bán âm)","tone",-6,6)]:
             rl.addWidget(QLabel(label)); spin=QDoubleSpinBox(); spin.setDecimals(0); spin.setRange(lo,hi); spin.setValue(self.settings[k]); spin.valueChanged.connect(lambda v,k=k:self.setting(k,int(v))); rl.addWidget(spin)
+            self.style_spins[k]=spin
             if k=="size": self.size_spin=spin
         button(rl,"Font chữ",self.choose_font); button(rl,"Màu đang hát",lambda:self.choose_color("active")); button(rl,"Màu chưa hát",lambda:self.choose_color("inactive"))
+        hint=QLabel("Kéo trực tiếp trên khung preview để dịch cả hai dòng. Tone áp dụng khi xuất MP4."); hint.setWordWrap(True); rl.addWidget(hint)
         rl.addStretch()
         rl=tab("Mẫu")
         for name,font,size,active,inactive in [("Vàng cổ điển","Arial",64,"#FFDD00","#FFFFFF"),("Xanh hiện đại","Arial",70,"#34D399","#FFFFFF"),("Song ca hồng","Arial",68,"#FF83BC","#FFFFFF"),("Chữ lớn dễ đọc","Arial",88,"#FFE45E","#FFFFFF")]:
@@ -185,6 +199,47 @@ class Editor(QMainWindow):
         self.apply_background(); self.player.playbackStateChanged.connect(self.sync_video_state)
         self.repaint_timer=QTimer(self); self.repaint_timer.setInterval(33); self.repaint_timer.timeout.connect(self.preview.update); self.repaint_timer.start()
         QTimer.singleShot(100,self.load_peaks)
+    def set_position(self,x,y):
+        for k,value in (("x",max(15,min(85,x))),("y",max(25,min(95,y)))):
+            self.setting(k,value); self.style_spins[k].blockSignals(True); self.style_spins[k].setValue(value); self.style_spins[k].blockSignals(False)
+    def export_subtitles(self):
+        try:
+            from studio import make_ass
+            folder=QFileDialog.getExistingDirectory(self,"Chọn thư mục xuất ASS / LRC / SRT",str(self.p))
+            if not folder: return
+            if any((Path(folder)/n).exists() for n in ("lyrics.ass","lyrics.lrc","lyrics.srt")) and QMessageBox.question(self,"Ghi đè","Ghi đè phụ đề cùng tên?")!=QMessageBox.StandardButton.Yes: return
+            make_ass(self.words,Path(folder)/"lyrics.ass",self.settings["vertical"],self.settings)
+            export_text(self.words,folder)
+            self.statusBar().showMessage("Đã xuất ASS, LRC, SRT.")
+        except (OSError,ValueError) as e: QMessageBox.critical(self,"Xuất phụ đề",str(e))
+    def export_video(self):
+        if self.export_process is not None: return
+        if self.tap_ids: return QMessageBox.information(self,"Xuất MP4","Hoàn tất hoặc hủy ghi nhịp trước.")
+        if QMessageBox.question(self,"Duyệt karaoke","Bạn đã kiểm tra lời và nhịp, đồng ý lưu dự án và xuất MP4 beat?")!=QMessageBox.StandardButton.Yes: return
+        if not self.save(): return
+        default=str(self.p/("karaoke_vertical.mp4" if self.settings["vertical"] else "karaoke.mp4"))
+        target,_=QFileDialog.getSaveFileName(self,"Xuất MP4",default,"MP4 (*.mp4)")
+        if not target: return
+        self.stop_loop(); self.video.pause()
+        self.export_process=QProcess(self); self.export_process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.export_process.readyReadStandardOutput.connect(self.export_progress)
+        self.export_process.finished.connect(self.export_finished)
+        self.export_process.errorOccurred.connect(self.export_error)
+        self.centralWidget().setEnabled(False); self.statusBar().showMessage("Đang xuất MP4…")
+        self.export_process.start(sys.executable,[str(Path(__file__).with_name("export_video.py")),str(self.p),target])
+    def export_progress(self):
+        if self.export_process:
+            msg=bytes(self.export_process.readAllStandardOutput()).decode("utf-8",errors="replace").strip()
+            if msg: self.statusBar().showMessage(msg.splitlines()[-1])
+    def export_finished(self,code,status):
+        self.export_progress(); self.centralWidget().setEnabled(True)
+        if self.export_process: self.export_process.deleteLater()
+        self.export_process=None
+        QMessageBox.information(self,"Xuất MP4","Đã xuất MP4 thành công." if code==0 else "Xuất thất bại. Xem export.log trong dự án.")
+    def export_error(self,error):
+        if self.export_process and self.export_process.state()==QProcess.ProcessState.NotRunning:
+            self.centralWidget().setEnabled(True); self.export_process.deleteLater(); self.export_process=None
+            QMessageBox.critical(self,"Xuất MP4","Không khởi động được tiến trình xuất.")
     def toggle_fullscreen(self):
         if self.isFullScreen(): self.showMaximized()
         else: self.showFullScreen()
@@ -324,9 +379,10 @@ class Editor(QMainWindow):
             if self.src.exists(): shutil.copyfile(self.src,self.p/("words.reference.timeline_"+uuid.uuid4().hex+".json"))
             tmp=self.src.with_suffix(".tmp"); tmp.write_text(json.dumps(self.words,ensure_ascii=False,indent=2),encoding="utf-8"); os.replace(tmp,self.src)
             save_settings(self.p,self.settings)
-            self.dirty=False; self.statusBar().showMessage("Đã lưu. Tạo lại preview MP4 trong cửa sổ xử lý AI trước khi xuất.")
-        except (OSError,ValueError) as e: QMessageBox.critical(self,"Lưu",str(e))
+            self.dirty=False; self.statusBar().showMessage("Đã lưu timing và thiết kế."); return True
+        except (OSError,ValueError) as e: QMessageBox.critical(self,"Lưu",str(e)); return False
     def closeEvent(self,event):
+        if self.export_process is not None: event.ignore(); return
         if self.dirty:
             answer=QMessageBox.question(self,"Thoát","Thoát và bỏ thay đổi chưa lưu?")
             if answer!=QMessageBox.StandardButton.Yes: event.ignore(); return
