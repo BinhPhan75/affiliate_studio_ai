@@ -93,3 +93,19 @@ def export_text(words,folder):
         srt.append(f"{i}\n{stamp(a)} --> {stamp(b)}\n{text}\n")
     (p/"lyrics.lrc").write_text("\n".join(lrc)+"\n",encoding="utf-8")
     (p/"lyrics.srt").write_text("\n".join(srt)+"\n",encoding="utf-8")
+
+def uniform_font_size(words,settings,width):
+    """One conservative font size for every lyric line in the project."""
+    import unicodedata
+    def weight(text):
+        total=0.0
+        for c in unicodedata.normalize("NFC",text):
+            if unicodedata.combining(c): continue
+            if c.isspace(): total+=0.38
+            elif unicodedata.east_asian_width(c) in ("W","F"): total+=1.12
+            else: total+=0.92
+        return total
+    longest=max((weight(" ".join(str(v["word"]).strip() for v in group)) for group in lyric_groups(words)),default=1.0)
+    x=width*settings["x"]/100
+    available=max(1,2*min(x,width-x)-80-2*settings.get("outline",4)-settings.get("shadow",1)*2)
+    return max(1,min(int(settings["size"]),int(available/max(1,longest))))
