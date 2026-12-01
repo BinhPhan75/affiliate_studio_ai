@@ -1,7 +1,7 @@
 """Optional Qt timeline editor; retains the existing local AI processing window."""
 import sys, json, math, shutil, wave, array, copy, os, uuid
 from pathlib import Path
-from PySide6.QtCore import Qt, QUrl, QTimer, Signal
+from PySide6.QtCore import Qt, QUrl, QTimer, Signal, QItemSelectionModel
 from PySide6.QtGui import QColor, QPainter, QPen, QKeySequence, QShortcut, QPixmap
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QSplitter,QListWidget,QLabel,QPushButton,QComboBox,QDoubleSpinBox,QFileDialog,QMessageBox,QSlider,QInputDialog,QCheckBox,QTabWidget,QScrollArea,QAbstractItemView,QSizePolicy)
 from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput,QVideoSink
@@ -38,11 +38,12 @@ class Timeline(QWidget):
             for i,v in enumerate(peaks):
                 x=int(self.x(i*e.total/max(1,len(peaks))))
                 if 0<=x<=self.width(): p.drawLine(x,int(y-v*16),x,int(y+v*16))
+        selected=set(e.selected_ids())
         for i,w in enumerate(e.words):
             x=int(self.x(w["start"])); right=int(self.x(w["end"]))
             if right<0 or x>self.width(): continue
             y=108+30*(int(w.get("line") or 0)%2)
-            p.fillRect(x,y,max(2,right-x),26,QColor("#23966b" if i in e.selected_ids() else "#85533b" if e.bad(w) else "#394957"))
+            p.fillRect(x,y,max(2,right-x),26,QColor("#23966b" if i in selected else "#85533b" if e.bad(w) else "#394957"))
             p.setPen(QColor("#ffffff")); p.drawText(x+3,y+17,w["word"] if right-x>12 else "")
         p.setPen(QPen(QColor("#52efac"),2)); x=int(self.x(e.player.position()/1000)); p.drawLine(x,20,x,self.height())
     def mousePressEvent(self,event):
@@ -145,7 +146,7 @@ class Editor(QMainWindow):
             rl.addWidget(QLabel(label)); spin.setRange(0,self.total); spin.setDecimals(2); spin.setSingleStep(.05); rl.addWidget(spin)
         button(rl,"Áp dụng chữ đã chọn",lambda:self.edit(self.index,self.a.value(),self.b.value()))
         self.warning=QLabel(); self.warning.setWordWrap(True); rl.addWidget(self.warning)
-        rl.addWidget(QLabel("Kéo giữa khối chữ để dịch; kéo cạnh để chỉnh độ dài."))
+        hint=QLabel("Kéo giữa khối chữ để dịch; kéo cạnh để chỉnh độ dài."); hint.setWordWrap(True); rl.addWidget(hint)
         self.record=QCheckBox("Ghi nhịp bằng Space (mốc bắt đầu)"); rl.addWidget(self.record)
         button(rl,"Nghe lặp vùng đã chọn",self.listen_loop)
         button(rl,"Dừng nghe lặp",self.stop_loop)
@@ -174,7 +175,7 @@ class Editor(QMainWindow):
         button(nav,"− Thu nhỏ",lambda:self.zoom(1.5)); button(nav,"+ Phóng to",lambda:self.zoom(1/1.5))
         self.scroll=QSlider(Qt.Orientation.Horizontal); self.scroll.setRange(0,max(0,round((self.total-self.span)*100))); nav.addWidget(self.scroll,1)
         self.scroll.valueChanged.connect(self.scroll_changed)
-        self.timeline=Timeline(self); lower_layout.addWidget(self.timeline,1); vertical_split.setStretchFactor(0,3); vertical_split.setStretchFactor(1,1); vertical_split.setSizes([480,245]); self.timeline.selected.connect(self.select); self.timeline.seek.connect(self.seek); self.timeline.edited.connect(self.edit)
+        self.timeline=Timeline(self); lower_layout.addWidget(self.timeline,1); vertical_split.setStretchFactor(0,3); vertical_split.setStretchFactor(1,1); vertical_split.setSizes([480,245]); self.timeline.selected.connect(self.select_from_timeline); self.lst.itemSelectionChanged.connect(self.timeline.update); self.timeline.seek.connect(self.seek); self.timeline.edited.connect(self.edit)
         self.player.positionChanged.connect(self.tick)
         self.player.errorOccurred.connect(lambda *args:self.statusBar().showMessage("Lỗi phát: "+self.player.errorString()))
         self.stop_at=None
@@ -288,17 +289,19 @@ class Editor(QMainWindow):
             try: setattr(self,attr,read_peaks(path))
             except (OSError,wave.Error): pass
         self.timeline.update()
-    def bad(self,w): return w["end"]-w["start"]>3 or float(w.get("score",1))<.2
+    def bad(self,w): return w["end"]-w["start"]>3 or (w.get("timing_source")!="manual" and float(w.get("score",1))<.2)
     def refresh(self):
         self.lst.blockSignals(True); self.lst.clear()
         for w in self.words: self.lst.addItem(("⚠ " if self.bad(w) else "")+f'{w["start"]:07.2f}  {w["word"]}')
         self.lst.setCurrentRow(self.index); self.lst.blockSignals(False)
     def select(self,i,jump=False):
         if not 0<=i<len(self.words): return
-        self.index=i; w=self.words[i]; self.lst.blockSignals(True); self.lst.setCurrentRow(i, __import__("PySide6.QtCore",fromlist=["QItemSelectionModel"]).QItemSelectionModel.SelectionFlag.NoUpdate); self.lst.blockSignals(False)
+        self.index=i; w=self.words[i]; self.lst.blockSignals(True); self.lst.setCurrentRow(i, QItemSelectionModel.SelectionFlag.NoUpdate); self.lst.blockSignals(False)
         self.word_label.setText(w["word"]); self.a.setValue(w["start"]); self.b.setValue(w["end"]); self.warning.setText("Cần nghe lại: thời lượng hoặc điểm khớp bất thường." if self.bad(w) else "")
         if jump: self.seek(max(0,w["start"]-1))
         self.timeline.update()
+    def select_from_timeline(self,i):
+        self.lst.clearSelection(); self.lst.item(i).setSelected(True); self.select(i)
     def next_bad(self):
         for j in list(range(self.index+1,len(self.words)))+list(range(self.index+1)):
             if self.bad(self.words[j]): self.select(j,True); return
