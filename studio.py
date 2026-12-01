@@ -191,7 +191,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.10.1"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.11"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar()
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -210,7 +210,7 @@ class Studio:
         ttk.Checkbutton(frame,text="Tôi có quyền xử lý nhạc, lời và hình nền",variable=self.rights).pack(anchor="w",pady=10)
         ttk.Checkbutton(frame,text="Video dọc 9:16 (bỏ chọn: 16:9)",variable=self.vertical).pack(anchor="w")
         self.buttons=[]
-        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Mở lại dự án đã xử lý",self.reopen),("Đổi tên dự án hiện tại",self.rename_project),("2. Nhập / chỉnh lời chuẩn và đồng bộ",self.lyrics_editor),("Nghe nhạc gốc",self.listen_original),("Mở thư mục dự án",self.open_folder),("Chỉnh thời gian từng chữ / toàn bài",self.timing_editor),("3. Tạo bản kiểm tra có giọng ca sĩ",lambda:self.render(preview=True)),("Mở video kiểm tra",self.open_preview),("4. Duyệt nhịp và xuất karaoke MP4",self.render)]:
+        for title,fn in [("1. Tách beat và nhận diện lời",self.analyze),("Mở lại dự án đã xử lý",self.reopen),("Đổi tên dự án hiện tại",self.rename_project),("2. Nhập / chỉnh lời chuẩn và đồng bộ",self.lyrics_editor),("Nghe nhạc gốc",self.listen_original),("Mở thư mục dự án",self.open_folder),("Chỉnh thời gian từng chữ / toàn bài",self.timing_editor),("Mở Studio timeline (Qt)",self.open_timeline),("3. Tạo bản kiểm tra có giọng ca sĩ",lambda:self.render(preview=True)),("Mở video kiểm tra",self.open_preview),("4. Duyệt nhịp và xuất karaoke MP4",self.render)]:
             b=ttk.Button(frame,text=title,command=fn); b.pack(fill="x",pady=5); self.buttons.append(b)
         ttk.Label(frame,textvariable=self.status,wraplength=720).pack(anchor="w",pady=12)
         self.progress=ttk.Progressbar(frame,mode="determinate",maximum=100)
@@ -569,6 +569,17 @@ class Studio:
         ttk.Button(tools,text="AI nghe lại bản thu (VietLyrics)",command=recognize).pack(side="left")
         ttk.Button(tools,text="Đối chiếu lời",command=compare).pack(side="left",padx=8)
         ttk.Button(tools,text="Nghe nhạc gốc",command=self.listen_original).pack(side="left")
+    def open_timeline(self):
+        if self.busy or not self.project or not self.rights.get():
+            return messagebox.showinfo("Timeline","Mở dự án đã xử lý và xác nhận quyền sử dụng trước.")
+        import importlib.util
+        if importlib.util.find_spec("PySide6") is None:
+            return messagebox.showinfo("Timeline","Chạy setup_editor.bat một lần để cài giao diện Qt. Các chức năng cũ vẫn hoạt động.")
+        project=self.project
+        def work():
+            self.stage("Đang mở trình biên tập timeline")
+            run([sys.executable,Path(__file__).resolve().parent/"timeline_editor.py",project],on_line=self.emit)
+        self.task(work)
     def timing_editor(self):
         p=self.project
         if self.busy or not p or not self.rights.get(): return messagebox.showerror("Timing","Mở dự án và xác nhận quyền sử dụng trước.")
