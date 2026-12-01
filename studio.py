@@ -175,7 +175,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.15.2"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.15.3"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar(); self.youtube_video=tk.BooleanVar(value=False)
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -202,7 +202,7 @@ class Studio:
         outer=ttk.Frame(root,style="Dash.TFrame",padding=12); outer.pack(fill="both",expand=True)
         header=ttk.Frame(outer,style="Dash.TFrame"); header.pack(fill="x",pady=(0,8))
         ttk.Label(header,text="KARAOKE AI STUDIO",style="Brand.TLabel").pack(side="left")
-        ttk.Label(header,text="LOCAL  •  V0.15.2",style="Dash.TLabel").pack(side="right")
+        ttk.Label(header,text="LOCAL  •  V0.15.3",style="Dash.TLabel").pack(side="right")
         # Footer is allocated before the flexible body: progress never disappears below the viewport.
         footer=ttk.Frame(outer,style="Panel.TFrame",padding=10); footer.pack(side="bottom",fill="x",pady=(8,0))
         self.status_label=ttk.Label(footer,textvariable=self.status,style="Panel.TLabel",wraplength=700); self.status_label.pack(anchor="w",fill="x")
@@ -860,9 +860,8 @@ class Studio:
         if not preview:
             try: valid=preview_file.is_file() and json.loads(marker.read_text(encoding="utf-8"))["signature"]==signature
             except (OSError,ValueError,KeyError): valid=False
-            if not valid:
-                return messagebox.showinfo("Kiểm tra","Hãy tạo lại bản kiểm tra có giọng ca sĩ trước khi xuất. Lời hoặc cấu hình đã thay đổi.")
-            if not messagebox.askyesno("Duyệt karaoke","Bạn đã nghe bản kiểm tra và xác nhận đầy đủ lời, chữ đổi màu đúng giọng hát?"): return
+            prompt="Bạn đã nghe bản kiểm tra và xác nhận lời, nhịp và hình ảnh chính xác?" if valid else "Bản preview MP4 chưa có hoặc đã cũ. Nếu đã kiểm tra lời, nhịp và hình ảnh trực tiếp trong Studio timeline và lưu thiết kế mới nhất, bạn có thể xuất ngay. Xác nhận đã duyệt và muốn xuất MP4?"
+            if not messagebox.askyesno("Duyệt karaoke",prompt): return
         def work():
             lyric_path=p/"words.reference.json" if (p/"words.reference.json").is_file() else p/"words.json"
             self.emit("Nguồn lời render: "+lyric_path.name)
