@@ -70,9 +70,17 @@ def lyric_schedule(words,settings):
         shows.append(show); breaks.append(restart)
     return [(g,starts[i],ends[i],shows[i],max(ends[i],min(ends[i]+400,shows[i+2])) if i+2<len(groups) else ends[i]+200,breaks[i]) for i,g in enumerate(groups)]
 
-def lyric_position(w,h,i,settings):
-    gap=max(100,round(settings["size"]*1.35+2*settings["outline"]+settings["shadow"]))
+def lyric_gap(settings,font_size):
+    return max(22,round(font_size*0.90+2*settings["outline"]+settings["shadow"]))
+
+def lyric_position(w,h,i,settings,font_size=None):
+    fs=settings["size"] if font_size is None else font_size
+    gap=lyric_gap(settings,fs)
+    # Preserve the existing bottom-row anchor for saved projects.
     return round(w*settings["x"]/100),round(h*settings["y"]/100)-(gap if i%2==0 else 0)
+
+def countdown_y(h,settings,font_size):
+    return max(70,lyric_position(0,h,0,settings,font_size)[1]-round(font_size*1.10)-12)
 
 def countdown_for(start,show,seconds):
     return [(max(a,show),b,n) for a,b,n in countdown_intervals(start/100,seconds) if b>show]
@@ -96,9 +104,10 @@ def export_text(words,folder):
     (p/"lyrics.lrc").write_text("\n".join(lrc)+"\n",encoding="utf-8")
     (p/"lyrics.srt").write_text("\n".join(srt)+"\n",encoding="utf-8")
 
-def uniform_font_size(words,settings,width):
+def actual_font_size(words,settings,width):
     """Respect manual size; optionally fit all lyric lines to one shared size."""
-    if not settings.get("auto_fit",False): return int(settings["size"])
+    requested=max(24,min(160,int(settings["size"])))
+    if not settings.get("auto_fit",False): return requested
     import unicodedata
     def weight(text):
         total=0.0
@@ -111,4 +120,7 @@ def uniform_font_size(words,settings,width):
     longest=max((weight(" ".join(str(v["word"]).strip() for v in group)) for group in lyric_groups(words)),default=1.0)
     x=width*settings["x"]/100
     available=max(1,2*min(x,width-x)-80-2*settings.get("outline",4)-settings.get("shadow",1)*2)
-    return max(1,min(int(settings["size"]),int(available/max(1,longest))))
+    return max(1,min(requested,int(available/max(1,longest))))
+
+# Compatibility for other callers.
+uniform_font_size=actual_font_size
