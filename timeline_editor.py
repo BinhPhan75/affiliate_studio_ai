@@ -132,7 +132,7 @@ class Editor(QMainWindow):
         self.words,_=normalize_words(json.loads(raw.read_text(encoding="utf-8-sig")),self.total)
         self.history=[]; self.future=[]; self.dirty=False; self.index=0; self.left=0.; self.span=min(20.,self.total); self.updating=False; self.loop_range=None; self.tap_marks=[]; self.tap_ids=[]; self.export_process=None
         self.peaks=[]; self.vocal_peaks=[]; self.beat_peaks=[]; self.tone_process=None; self.tone_file=None; self.settings=load_settings(self.p); self.video_path=None
-        self.setWindowTitle("Karaoke AI Studio V0.15.3 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
+        self.setWindowTitle("Karaoke AI Studio V0.15.4 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
         self.player=QMediaPlayer(self); self.audio=QAudioOutput(self); self.player.setAudioOutput(self.audio)
         self.video=QMediaPlayer(self); self.sink=QVideoSink(self); self.video.setVideoSink(self.sink); self.sink.videoFrameChanged.connect(self.video_frame)
         self.video.errorOccurred.connect(lambda *a:self.statusBar().showMessage("Lỗi video nền: "+self.video.errorString()))
@@ -183,7 +183,8 @@ class Editor(QMainWindow):
             rl.addWidget(QLabel(label)); spin=QDoubleSpinBox(); spin.setDecimals(0); spin.setRange(lo,hi); spin.setValue(self.settings[k]); spin.valueChanged.connect(lambda v,k=k:self.setting(k,int(v))); rl.addWidget(spin)
             self.style_spins[k]=spin
             if k=="size": self.size_spin=spin
-        button(rl,"Font chữ",self.choose_font); button(rl,"Màu đang hát",lambda:self.choose_color("active")); button(rl,"Màu chưa hát",lambda:self.choose_color("inactive"))
+        self.font_label=QLabel("Font hiện tại: "+self.settings["font"]); self.font_label.setWordWrap(True); rl.addWidget(self.font_label)
+        button(rl,"Chọn font chữ…",self.choose_font); button(rl,"Màu đang hát",lambda:self.choose_color("active")); button(rl,"Màu chưa hát",lambda:self.choose_color("inactive"))
         hint=QLabel("Kéo trực tiếp trên khung preview để dịch cả hai dòng. Tone áp dụng khi xuất MP4."); hint.setWordWrap(True); rl.addWidget(hint)
         rl.addStretch()
         rl=tab("Mẫu")
@@ -229,6 +230,7 @@ class Editor(QMainWindow):
             spin.blockSignals(True); spin.setValue(self.settings[k]); spin.blockSignals(False)
         self.ratio.blockSignals(True); self.ratio.setChecked(self.settings["vertical"]); self.ratio.blockSignals(False)
         self.mode.blockSignals(True); self.mode.setCurrentIndex(["solid","image","video","original"].index(self.settings["mode"])); self.mode.blockSignals(False)
+        self.font_label.setText("Font hiện tại: "+self.settings["font"])
         self.preview.update()
     def store_preset(self):
         name,ok=QInputDialog.getText(self,"Lưu mẫu","Tên mẫu thiết kế:")
@@ -341,9 +343,10 @@ class Editor(QMainWindow):
     def preset(self,font,size,active,inactive):
         self.settings.update(font=font,size=size,active=active,inactive=inactive)
         self.dirty=True; self.preview.update(); self.statusBar().showMessage("Đã áp dụng mẫu. Nhấn Lưu timing để lưu thiết kế.")
-        self.size_spin.blockSignals(True); self.size_spin.setValue(size); self.size_spin.blockSignals(False)
+        self.sync_style_controls()
     def setting(self,k,v):
         self.settings[k]=v; self.dirty=True; self.preview.update()
+        if k=="font": self.font_label.setText("Font hiện tại: "+v)
         if k=="tone" and self.audio_select.currentIndex()==3: self.audio_select.setCurrentIndex(2)
     def set_mode(self,i):
         self.setting("mode",["solid","image","video","original"][i]); self.apply_background()
@@ -360,8 +363,20 @@ class Editor(QMainWindow):
     def choose_font(self):
         from PySide6.QtWidgets import QFontDialog
         from PySide6.QtGui import QFont
-        ok,font=QFontDialog.getFont(QFont(self.settings["font"]),self)
-        if ok: self.setting("font",font.family())
+        from PySide6.QtWidgets import QDialog
+        from PySide6.QtGui import QFontInfo
+        dialog=QFontDialog(self)
+        initial=QFont(self.settings["font"]); initial.setBold(True); initial.setPointSize(14)
+        dialog.setCurrentFont(initial)
+        dialog.setWindowTitle("Chọn font karaoke")
+        if dialog.exec()!=QDialog.DialogCode.Accepted: return
+        font=dialog.selectedFont()
+        family=font.family()
+        if not family: return
+        self.setting("font",family)
+        actual=QFontInfo(QFont(family)).family()
+        self.statusBar().showMessage(f"Font: {family} (Qt: {actual}). Nhấn Lưu timing để áp dụng khi xuất MP4.",10000)
+        self.preview.update()
     def choose_color(self,k):
         from PySide6.QtWidgets import QColorDialog
         c=QColorDialog.getColor(QColor(self.settings[k]),self)
