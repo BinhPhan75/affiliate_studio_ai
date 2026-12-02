@@ -100,6 +100,22 @@ def corrected_words(base,text,total=None):
     for i,w in enumerate(result): w["line"]=line_ids[i]
     return result
 
+def suggest_section_boundary(words,split,gaps,minimum=7):
+    """Suggest only nearby internal vocal gaps; never silently choose ambiguous gaps."""
+    start=float(words[split]["start"])
+    end=float(words[split]["end"])
+    prev=float(words[split-1]["end"])
+    candidates=[]
+    for a,b in gaps:
+        if b-a<minimum or b<=start or a>max(end,start+12) or a<prev-12 or b>start+90:
+            continue
+        score=abs(a-start)+.25*abs(a-prev)
+        candidates.append((score,float(a),float(b)))
+    candidates.sort()
+    if not candidates or (len(candidates)>1 and candidates[1][0]-candidates[0][0]<5):
+        return None
+    return candidates[0][1:]
+
 def segment_retime(words,split,end1,start2,end2):
     """Explicit section boundary: keep unaffected words, re-time only conflicting prefix/suffix."""
     if not 0<split<len(words) or not 0<=end1<start2<end2:
@@ -248,11 +264,11 @@ def open_compare(studio,p):
             if dest.exists(): shutil.copyfile(dest,p/("words.reference.before_proofread_"+uuid.uuid4().hex+".json"))
             atomic(saved,{"kind":"txt","text":contents(left)})
             atomic(dest,result)
-            if state.get("manual_break"):
+            if state.get("manual_breaks"):
                 from editor_settings import load_settings,save_settings
                 settings=load_settings(p)
-                span=state["manual_break"]
-                if span not in settings["manual_interludes"]: settings["manual_interludes"].append(span)
+                for span in state["manual_breaks"]:
+                    if span not in settings["manual_interludes"]: settings["manual_interludes"].append(span)
                 if not settings["interlude"]: settings["interlude"]=7
                 save_settings(p,settings)
             for name in ("preview.json","preview_vertical.json"): (p/name).unlink(missing_ok=True)
@@ -278,13 +294,26 @@ def open_compare(studio,p):
             split=next((i for i,m in enumerate(ms) if m.start()<=pos<m.end() or m.start()>=pos),None)
             if split is None or split==0: raise ValueError("Đặt con trỏ ngay đầu chữ đầu tiên của đoạn hát 2 bên phải.")
             words=corrected_words(base,contents(right),total)
-            a=simpledialog.askfloat("Tách phân đoạn",f"Đoạn 1 kết thúc ở giây nào? (trước chữ {ms[split].group()})",parent=win,minvalue=0,maxvalue=total)
-            if a is None: return
-            b=simpledialog.askfloat("Tách phân đoạn",f"Ca sĩ bắt đầu hát chữ {ms[split].group()} ở giây nào?",parent=win,minvalue=a,maxvalue=total)
-            if b is None: return
+            from editor_settings import load_settings
+            settings=load_settings(p)
+            minimum=settings.get("interlude") or 7
+            suggestion=suggest_section_boundary(words,split,settings.get("_vocal_gaps",[]),minimum)
+            if suggestion:
+                a,b=suggestion
+                choice=messagebox.askyesnocancel("Phân đoạn tự động",f"Vocal gợi ý nhạc dạo: {a:.2f} – {b:.2f} giây.\\nChữ {ms[split].group()} bắt đầu tại khoảng {b:.2f}s.\\nYes: dùng mốc gợi ý; No: chỉnh mốc; Cancel: hủy.",parent=win)
+                if choice is None: return
+            else:
+                choice=False
+                a=words[split-1]["end"]; b=words[split]["start"]
+                messagebox.showinfo("Phân đoạn","Chưa tìm được một khoảng nhạc dạo đủ tin cậy gần chữ đã chọn. Có thể chỉnh mốc gợi ý hoặc hủy.",parent=win)
+            if not choice:
+                a=simpledialog.askfloat("Tách phân đoạn",f"Đoạn 1 kết thúc (giây):",initialvalue=a,parent=win,minvalue=0,maxvalue=total)
+                if a is None: return
+                b=simpledialog.askfloat("Tách phân đoạn",f"Chữ {ms[split].group()} bắt đầu hát (giây):",initialvalue=max(a,b),parent=win,minvalue=a,maxvalue=total)
+                if b is None: return
             result=segment_retime(words,split,a,b,total)
             base[:]=result
-            state["manual_break"]=[a,b]
+            state.setdefault("manual_breaks",[]).append([a,b])
             current.set(f"Đã tách đoạn tại chữ {ms[split].group()}: {a:.2f}–{b:.2f}s. Nhấn Lưu lời chính thức.")
             refresh()
         except Exception as e: messagebox.showerror("Tách phân đoạn",str(e),parent=win)
