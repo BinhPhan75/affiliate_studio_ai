@@ -126,8 +126,31 @@ def segment_retime(words,split,end1,start2,end2):
     # Second section: repair the prefix starting before the confirmed onset.
     right=split
     while right<len(result) and result[right]["start"]<start2: right+=1
-    # Include at least the first word if the onset was explicitly corrected.
-    if right==split and abs(result[split]["start"]-start2)>.01: right+=1
+    # When moving a section onset, include its first full lyric line.
+    # Otherwise the first surviving word may start exactly at the new onset,
+    # leaving no room for the preceding words.
+    if abs(result[split]["start"]-start2)>.005 or right>split:
+        line=result[split].get("line")
+        line_end=split+1
+        if line is not None:
+            while line_end<len(result) and result[line_end].get("line")==line and not result[line_end].get("section_start_id"):
+                line_end+=1
+        else:
+            # Legacy projects: use at most eight words, stopping at a natural gap.
+            while line_end<min(len(result),split+8) and not result[line_end].get("section_start_id") and result[line_end]["start"]-result[line_end-1]["end"]<.8:
+                line_end+=1
+        right=max(right,line_end)
+        # Prefer at least 0.12s per word; expand by complete lines only if needed.
+        while right<len(result) and result[right]["start"]-start2 < .12*(right-split):
+            if result[right].get("section_start_id"):
+                raise ValueError("Mốc mới quá gần phân đoạn tiếp theo.")
+            next_line=result[right].get("line")
+            right+=1
+            if next_line is not None:
+                while right<len(result) and result[right].get("line")==next_line and not result[right].get("section_start_id"):
+                    right+=1
+        if any(w.get("section_start_id") for w in result[split+1:right]):
+            raise ValueError("Mốc mới vượt sang phân đoạn tiếp theo.")
     def distribute(a,b,lo,hi):
         n=b-a
         if not n: return
@@ -140,6 +163,12 @@ def segment_retime(words,split,end1,start2,end2):
         distribute(left,split,lo,end1)
     if right>split:
         hi=min(end2,result[right]["start"]) if right<len(result) else end2
+        # Do not stretch the last word into an instrumental pause at line end.
+        old_end=float(result[right-1]["end"])
+        if old_end-start2>=.12*(right-split):
+            hi=min(hi,old_end)
+        if hi-start2<.12*(right-split):
+            raise ValueError("Không đủ thời gian để căn cả câu đầu đoạn tại mốc này.")
         distribute(split,right,start2,hi)
     if any(not 0<=w["start"]<w["end"]<=end2 or (i and result[i-1]["end"]>w["start"]+1e-8) for i,w in enumerate(result)):
         raise ValueError("Mốc phân đoạn chồng lời hoặc vượt thời lượng.")
