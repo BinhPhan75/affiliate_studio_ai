@@ -2,7 +2,7 @@
 import json, math, os, uuid
 from functools import lru_cache
 from pathlib import Path
-DEFAULT={"mode":"solid","path":"","vertical":False,"countdown":5,"font":"Arial","size":64,"auto_fit":False,"active":"#FFDD00","inactive":"#FFFFFF","x":50,"y":85,"outline":4,"shadow":1,"brightness":100,"interlude":12,"tone":0,"logo_enabled":True,"logo_size":18,"logo_position":"right"}
+DEFAULT={"mode":"solid","path":"","vertical":False,"countdown":5,"font":"Arial","size":64,"auto_fit":False,"active":"#FFDD00","inactive":"#FFFFFF","x":50,"y":85,"outline":4,"shadow":1,"brightness":100,"interlude":12,"tone":0,"logo_enabled":True,"logo_size":16,"logo_opacity":90,"logo_animated":True,"logo_position":"right"}
 VIDEO={".mp4",".mov",".mkv",".avi",".webm",".m4v"}
 IMAGE={".jpg",".jpeg",".png",".bmp",".webp"}
 def load_settings(project):
@@ -20,6 +20,8 @@ def load_settings(project):
     for k,lo,hi in [("x",15,85),("y",25,95),("outline",0,12),("shadow",0,12),("brightness",20,150),("interlude",0,60),("tone",-6,6)]:
         s[k]=max(lo,min(hi,int(s[k])))
     s["logo_enabled"]=bool(s["logo_enabled"])
+    s["logo_animated"]=bool(s["logo_animated"])
+    s["logo_opacity"]=max(0,min(100,int(s["logo_opacity"])))
     s["logo_size"]=max(8,min(30,int(s["logo_size"])))
     if s["logo_position"] not in ("left","right"): s["logo_position"]="right"
     s["x"]=50  # All lyric rows are horizontally centered.
