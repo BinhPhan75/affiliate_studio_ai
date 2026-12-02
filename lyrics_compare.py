@@ -24,6 +24,39 @@ def format_words(words):
     if row: lines.append(" ".join(row))
     return "\n".join(lines)
 
+def ordered_opcodes(a,b):
+    """Minimum edit alignment, preferring nearby positions and substitutions."""
+    n,m=len(a),len(b)
+    if max(n,m)>4000: raise ValueError("Lời quá dài.")
+    trace=[bytearray(m+1) for _ in range(n+1)]
+    prev=[float(j) for j in range(m+1)]
+    for j in range(1,m+1): trace[0][j]=2
+    for i in range(1,n+1):
+        cur=[float(i)]+[0.0]*m; trace[i][0]=1
+        for j in range(1,m+1):
+            # Tiny position penalty breaks ties between repeated choruses.
+            diag=prev[j-1]+(0 if a[i-1]==b[j-1] else 1.05)+0.12*abs((i-.5)/max(1,n)-(j-.5)/max(1,m))
+            up=prev[j]+1; left=cur[j-1]+1
+            if diag<=min(up,left): cur[j]=diag; trace[i][j]=0
+            elif up<=left: cur[j]=up; trace[i][j]=1
+            else: cur[j]=left; trace[i][j]=2
+        prev=cur
+    ops=[]; i=n; j=m
+    while i or j:
+        op=trace[i][j]
+        if i and j and op==0:
+            ops.append(("equal" if a[i-1]==b[j-1] else "replace",i-1,i,j-1,j)); i-=1; j-=1
+        elif i and (not j or op==1): ops.append(("delete",i-1,i,j,j)); i-=1
+        else: ops.append(("insert",i,i,j-1,j)); j-=1
+    groups=[]
+    for tag,a0,a1,b0,b1 in reversed(ops):
+        # Combine adjacent edits into one local interval, not distant repetitions.
+        if groups and (groups[-1][0]==tag or (groups[-1][0]!="equal" and tag!="equal")):
+            old,x,y,z,t=groups.pop()
+            groups.append((tag if tag==old else "replace",x,a1,z,b1))
+        else: groups.append((tag,a0,a1,b0,b1))
+    return groups
+
 def corrected_words(base,text,total=None):
     """Map edits locally between matching words; never shift all later timestamps."""
     new=tokens(text)
@@ -37,7 +70,7 @@ def corrected_words(base,text,total=None):
         if word!=w["word"].strip(): w.update(word=word,text_source="manual")
         if review: w.update(needs_review=True,timing_source="estimated_edit")
         result.append(w)
-    for tag,a,b,c,d in SequenceMatcher(None,old_keys,new_keys,autojunk=False).get_opcodes():
+    for tag,a,b,c,d in ordered_opcodes(old_keys,new_keys):
         if tag=="delete": continue
         if tag=="equal" or (tag=="replace" and b-a==d-c):
             for i,j in zip(range(a,b),range(c,d)): put(base[i],j)
@@ -168,6 +201,9 @@ def open_compare(studio,p):
     def save():
         try:
             result=corrected_words(base,contents(right),total)
+            from alignment_guard import coverage_gaps
+            gaps=coverage_gaps(result,raw)
+            if gaps: raise ValueError("Phát hiện vùng mất timestamp dù AI gốc có lời: "+str(gaps)+". Bấm Sửa timestamp trước khi lưu.")
             estimated=sum(w.get("timing_source")=="estimated_edit" and w.get("needs_review") for w in result)
             if estimated and not messagebox.askyesno("Kiểm tra timing",f"Có {estimated} chữ dùng mốc ước tính. Lưu lời chính thức và kiểm tra những chữ này trong Timeline?",parent=win): return
             for w in result: w["proofread_asr"]=True
@@ -175,16 +211,28 @@ def open_compare(studio,p):
             if dest.exists(): shutil.copyfile(dest,p/("words.reference.before_proofread_"+uuid.uuid4().hex+".json"))
             atomic(saved,{"kind":"txt","text":contents(left)})
             atomic(dest,result)
+            for name in ("preview.json","preview_vertical.json"): (p/name).unlink(missing_ok=True)
             messagebox.showinfo("Đã lưu",f"Đã lưu {len(result)} chữ từ bản AI. Mốc chữ không đổi được giữ lại; kiểm tra chữ có mốc ước tính trong Timeline.",parent=win)
             win.destroy()
         except Exception as e: messagebox.showerror("Lưu lời",str(e),parent=win)
+    def repair_timing():
+        if not messagebox.askyesno("Sửa timestamp", "Giữ nguyên toàn bộ chữ bên phải và ghép lại timestamp từ AI gốc? Các mốc chỉnh tay trước đó có thể thay đổi.",parent=win): return
+        try:
+            result=corrected_words(raw,contents(right),total)
+            from alignment_guard import coverage_gaps
+            gaps=coverage_gaps(result,raw)
+            if gaps: raise ValueError("Còn vùng nghi thiếu lời: "+str(gaps)+"; chưa thay mốc đang dùng.")
+            base[:]=result
+            current.set("Đã ghép lại mốc từ AI gốc. Nghe kiểm tra rồi lưu lời chính thức.")
+            refresh()
+        except Exception as e: messagebox.showerror("Sửa timestamp",str(e),parent=win)
     def reset():
         if messagebox.askyesno("Khôi phục","Bỏ chỉnh sửa bên AI chưa lưu và lấy lại dữ liệu AI gốc?",parent=win):
             base[:]=raw; right.delete("1.0","end"); right.insert("1.0",format_words(base)); refresh()
     for t in (left,right):
         t.edit_modified(False); t.bind("<<Modified>>",changed)
     right.bind("<ButtonRelease-1>",show_time); right.bind("<KeyRelease>",show_time)
-    for label,fn in [("Nhập TXT",import_text),("Khác biệt tiếp theo",next_diff),("Chép vùng tương ứng →",copy_diff),("Nghe nhạc gốc",studio.listen_original),("Lấy lại AI gốc",reset)]:
+    for label,fn in [("Nhập TXT",import_text),("Khác biệt tiếp theo",next_diff),("Chép vùng tương ứng →",copy_diff),("Nghe nhạc gốc",studio.listen_original),("Sửa timestamp",repair_timing),("Lấy lại AI gốc",reset)]:
         ttk.Button(actions,text=label,command=fn).pack(side="left",padx=3)
     ttk.Button(top,text="LƯU LỜI CHÍNH THỨC",command=save).pack(anchor="e",pady=(0,5))
     ttk.Button(actions,text="Lưu lời chính thức",command=save).pack(side="right",padx=3)
