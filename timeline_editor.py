@@ -144,7 +144,7 @@ class Editor(QMainWindow):
         self.words,_=normalize_words(json.loads(raw.read_text(encoding="utf-8-sig")),self.total)
         self.history=[]; self.future=[]; self.dirty=False; self.index=0; self.left=0.; self.span=min(20.,self.total); self.updating=False; self.loop_range=None; self.tap_marks=[]; self.tap_ids=[]; self.export_process=None
         self.peaks=[]; self.vocal_peaks=[]; self.beat_peaks=[]; self.tone_process=None; self.tone_file=None; self.settings=load_settings(self.p); self.video_path=None
-        self.setWindowTitle("Karaoke AI Studio V0.15.9 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
+        self.setWindowTitle("Karaoke AI Studio V0.15.11 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
         self.player=QMediaPlayer(self); self.audio=QAudioOutput(self); self.player.setAudioOutput(self.audio)
         self.video=QMediaPlayer(self); self.sink=QVideoSink(self); self.video.setVideoSink(self.sink); self.sink.videoFrameChanged.connect(self.video_frame)
         self.video.errorOccurred.connect(lambda *a:self.statusBar().showMessage("Lỗi video nền: "+self.video.errorString()))
@@ -153,7 +153,7 @@ class Editor(QMainWindow):
         def button(row,text,fn):
             b=QPushButton(text); b.clicked.connect(fn); row.addWidget(b); return b
         button(toolbar,"Lưu lời & timing",self.save); button(toolbar,"Xuất phụ đề",self.export_subtitles); button(toolbar,"Xuất MP4",self.export_video); button(toolbar,"Hoàn tác",self.undo); button(toolbar,"Làm lại",self.redo)
-        button(toolbar,"Về chữ đầu",lambda:self.select(0,True)); button(toolbar,"Chữ nghi sai tiếp theo",self.next_bad)
+        button(toolbar,"Thêm đoạn lời",self.insert_lyrics); button(toolbar,"Về chữ đầu",lambda:self.select(0,True)); button(toolbar,"Chữ nghi sai tiếp theo",self.next_bad)
         toolbar.addStretch(); button(toolbar,"Toàn màn hình (F11)",self.toggle_fullscreen)
         vertical_split=QSplitter(Qt.Orientation.Vertical); layout.addWidget(vertical_split,1); vertical_split.setChildrenCollapsible(False)
         split=QSplitter(); vertical_split.addWidget(split); split.setChildrenCollapsible(False)
@@ -175,6 +175,7 @@ class Editor(QMainWindow):
         self.word_edit.returnPressed.connect(self.apply_word_next)
         button(rl,"Sửa chữ (giữ nguyên timing)",self.apply_word)
         button(rl,"Sửa và sang chữ tiếp theo (Enter)",self.apply_word_next)
+        button(rl,"Thêm đoạn hát tại vị trí phát",self.insert_lyrics)
         self.a=QDoubleSpinBox(); self.b=QDoubleSpinBox()
         for label,spin in [("Bắt đầu (giây)",self.a),("Kết thúc (giây)",self.b)]:
             rl.addWidget(QLabel(label)); spin.setRange(0,self.total); spin.setDecimals(2); spin.setSingleStep(.05); rl.addWidget(spin)
@@ -445,7 +446,7 @@ class Editor(QMainWindow):
     def refresh(self):
         self.lst.blockSignals(True); self.lst.clear()
         for w in self.words: self.lst.addItem(("⚠ " if self.bad(w) else "")+f'{w["start"]:07.2f}  {w["word"]}')
-        self.lst.setCurrentRow(self.index); self.lst.blockSignals(False)
+        self.index=max(0,min(self.index,len(self.words)-1)); self.lst.setCurrentRow(self.index); self.lst.blockSignals(False)
     def select(self,i,jump=False):
         if not 0<=i<len(self.words): return
         self.index=i; w=self.words[i]; self.lst.blockSignals(True); self.lst.setCurrentRow(i, QItemSelectionModel.SelectionFlag.NoUpdate); self.lst.blockSignals(False)
@@ -477,6 +478,39 @@ class Editor(QMainWindow):
     def apply_word_next(self):
         if self.apply_word() and self.index+1<len(self.words):
             self.focus_word(self.index+1)
+    def insert_lyrics(self):
+        if self.export_process is not None or self.tap_ids: return
+        from PySide6.QtWidgets import QDialog,QDialogButtonBox,QPlainTextEdit
+        self.player.pause()
+        self.stop_loop()
+        t=round(self.player.position()/1000,2)
+        dialog=QDialog(self); dialog.setWindowTitle("Thêm đoạn hát lặp / lời thiếu"); dialog.resize(540,350)
+        layout=QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Dán lời của đoạn hát cần thêm. Mỗi dòng là một câu."))
+        field=QPlainTextEdit(); layout.addWidget(field)
+        a=QDoubleSpinBox(); b=QDoubleSpinBox()
+        for label,spin,value in [("Bắt đầu (giây)",a,t),("Kết thúc (giây)",b,min(self.total,t+8))]:
+            layout.addWidget(QLabel(label)); spin.setRange(0,self.total); spin.setDecimals(2); spin.setValue(value); layout.addWidget(spin)
+        note=QLabel("Mốc từng chữ được chia đều trong khoảng đã chọn; nghe và chỉnh lại sau. Không thay đổi các chữ hiện có."); note.setWordWrap(True); layout.addWidget(note)
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); layout.addWidget(buttons)
+        if dialog.exec()!=QDialog.DialogCode.Accepted: return
+        lines=[line.split() for line in field.toPlainText().splitlines() if line.strip()]
+        count=sum(map(len,lines)); start=round(a.value()*100); end=round(b.value()*100)
+        if not count or end-start<count:
+            QMessageBox.warning(self,"Thêm lời","Nhập lời và chọn khoảng thời gian đủ dài."); return
+        if any(round(w["start"]*100)<end and round(w["end"]*100)>start for w in self.words):
+            QMessageBox.warning(self,"Thêm lời","Khoảng này trùng lời hiện có. Chọn đúng vùng trống để không ghi đè lời cũ."); return
+        added=[]; k=0; group="insert_"+uuid.uuid4().hex
+        for line_no,line in enumerate(lines):
+            for word in line:
+                x=start+(end-start)*k//count; y=start+(end-start)*(k+1)//count; k+=1
+                added.append(dict(word=word,start=x/100,end=y/100,line=group+"_"+str(line_no),text_source="manual",timing_source="estimated_edit",needs_review=True,proofread_asr=True))
+        self.history.append(copy.deepcopy(self.words)); self.history=self.history[-50:]; self.future.clear()
+        self.words=sorted(self.words+added,key=lambda w:w["start"])
+        self.index=next(i for i,w in enumerate(self.words) if w is added[0])
+        self.dirty=True; self.refresh(); self.select(self.index); self.seek(start/100); self.preview.update()
+        self.statusBar().showMessage(f"Đã thêm {count} chữ. Kiểm tra nhịp và nhấn Lưu lời & timing.")
     def edit(self,i,a,b):
         if not 0<=i<len(self.words): return
         a=round(a,2); b=round(b,2)
@@ -495,6 +529,7 @@ class Editor(QMainWindow):
             if self.src.exists(): shutil.copyfile(self.src,self.p/("words.reference.timeline_"+uuid.uuid4().hex+".json"))
             tmp=self.src.with_suffix(".tmp"); tmp.write_text(json.dumps(self.words,ensure_ascii=False,indent=2),encoding="utf-8"); os.replace(tmp,self.src)
             save_settings(self.p,self.settings)
+            for name in ("preview.json","preview_vertical.json"): (self.p/name).unlink(missing_ok=True)
             (self.p/"editor_recovery.json").unlink(missing_ok=True)
             self.dirty=False; self.statusBar().showMessage("Đã lưu lời, timing và thiết kế."); return True
         except (OSError,ValueError) as e: QMessageBox.critical(self,"Lưu",str(e)); return False
