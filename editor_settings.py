@@ -78,10 +78,19 @@ def vocal_gaps(path,mtime,size):
     if not levels: return []
     loud=sorted(levels)[int(.85*(len(levels)-1))]
     if loud<100: return []
-    threshold=max(35,loud*.045)
+    threshold=max(45,loud*.10)
+    # Bridge short isolated peaks (instrument bleed), but keep sustained singing.
+    quiet=[v<=threshold for v in levels]
+    i=0
+    while i<len(quiet):
+        if quiet[i]: i+=1; continue
+        j=i
+        while j<len(quiet) and not quiet[j]: j+=1
+        if i>0 and j<len(quiet) and (j-i)*dt<=1.4 and all(v<=loud*.65 for v in levels[i:j]): quiet[i:j]=[True]*(j-i)
+        i=j
     out=[]; start=None
-    for i,v in enumerate(levels+[threshold+1]):
-        if v<=threshold:
+    for i,is_quiet in enumerate(quiet+[False]):
+        if is_quiet:
             if start is None: start=i
         elif start is not None:
             if start>0 and i<len(levels) and (i-start)*dt>=3:
@@ -100,18 +109,19 @@ def interlude_ranges(settings):
     return merged
 
 def playback_words(words,settings):
-    """Do not show words inside instrumental gaps; never mutate saved timestamps."""
+    """Exclude instrumental intervals without mutating saved timing.
+    Words beginning inside a break are never carried forward to its end.
+    """
     ranges=interlude_ranges(settings)
     if not ranges: return words
     out=[]
     for w in words:
         a,b=float(w["start"]),float(w["end"])
         for lo,hi in ranges:
-            if a<hi and b>lo:
-                if a<lo: b=min(b,lo)
-                elif b>hi: a=max(a,hi)
-                else: a=b; break
-        if b>a: out.append(w if (a,b)==(w["start"],w["end"]) else dict(w,start=a,end=b))
+            if lo<=a<hi:
+                b=a; break
+            if a<lo<b: b=lo
+        if b>a: out.append(w if b==w["end"] else dict(w,end=b))
     return out
 
 def lyric_groups(words):
@@ -146,10 +156,15 @@ def lyric_schedule(words,settings):
         if i>=2: show=max(show,ends[i-2])
         # Do not preview a later row across the start of a new section.
         if i and breaks[-1]: show=max(show,shows[-1])
+        for lo,hi in ranges:
+            if start>=round(hi*100) and show<round(hi*100):
+                show=max(show,round(hi*100)-settings["countdown"]*100)
         shows.append(show); breaks.append(restart)
     out=[]
     for i,g in enumerate(groups):
         hold=max(ends[i],min(ends[i]+400,shows[i+2])) if i+2<len(groups) else ends[i]+200
+        for lo,hi in ranges:
+            if starts[i]<round(lo*100): hold=min(hold,round(lo*100))
         if i+1<len(groups) and breaks[i+1]: hold=ends[i]
         elif i+2<len(groups) and breaks[i+2]: hold=min(hold,ends[i+1])
         out.append((g,starts[i],ends[i],shows[i],hold,breaks[i]))
