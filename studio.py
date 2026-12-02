@@ -176,34 +176,44 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.15.13"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.15.15"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar(); self.youtube_video=tk.BooleanVar(value=False)
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
         # Compact responsive dashboard; the processing engine and project format stay unchanged.
         style=ttk.Style(root); style.theme_use("clam")
-        bg="#111923"; panel="#202c39"; fg="#e5edf5"; muted="#a7b7c8"; accent="#19866b"
+        bg="#252b30"; panel="#30373d"; fg="#e0e5e9"; muted="#b5bec6"; accent="#3e6259"
         root.configure(bg=bg)
+        import tkinter.font as tkfont
+        for name in ("TkDefaultFont","TkTextFont","TkMenuFont","TkHeadingFont","TkCaptionFont","TkSmallCaptionFont","TkIconFont","TkTooltipFont"):
+            tkfont.nametofont(name,root=root).configure(family="Segoe UI",size=12)
+        root.option_add("*Font","Segoe UI 12")
+        style.configure(".",font=("Segoe UI",12),background=panel,foreground=fg)
+        style.configure("TFrame",background=panel)
+        style.configure("TLabel",background=panel,foreground=fg)
+        style.configure("TButton",background="#414b52",foreground=fg,bordercolor="#525d65",lightcolor="#414b52",darkcolor="#414b52",padding=6)
+        style.map("TButton",background=[("active","#505d65"),("disabled","#343a40")],foreground=[("disabled","#929ba3")])
         style.configure("Dash.TFrame",background=bg)
         style.configure("Panel.TFrame",background=panel)
-        style.configure("Dash.TLabel",background=bg,foreground=fg,font=("Segoe UI",10))
-        style.configure("Panel.TLabel",background=panel,foreground=fg,font=("Segoe UI",10))
-        style.configure("Muted.TLabel",background=panel,foreground=muted,font=("Segoe UI",9))
-        style.configure("Heading.TLabel",background=panel,foreground="#62dfb8",font=("Segoe UI",11,"bold"))
+        style.configure("Dash.TLabel",background=bg,foreground=fg,font=("Segoe UI",12))
+        style.configure("Panel.TLabel",background=panel,foreground=fg,font=("Segoe UI",12))
+        style.configure("Muted.TLabel",background=panel,foreground=muted,font=("Segoe UI",11))
+        style.configure("Heading.TLabel",background=panel,foreground="#a8c9be",font=("Segoe UI",12,"bold"))
         style.configure("Brand.TLabel",background=bg,foreground=fg,font=("Segoe UI",20,"bold"))
-        style.configure("Dash.TButton",background="#354657",foreground=fg,borderwidth=0,padding=(8,6),font=("Segoe UI",10))
-        style.map("Dash.TButton",background=[("disabled","#263442"),("active","#435a6e")],foreground=[("disabled","#8392a2")])
-        style.configure("Primary.TButton",background=accent,foreground="white",borderwidth=0,padding=(8,8),font=("Segoe UI",10,"bold"))
-        style.map("Primary.TButton",background=[("disabled","#28443e"),("active","#229d80")],foreground=[("disabled","#9aaea9")])
-        style.configure("Dash.TCheckbutton",background=panel,foreground=fg,font=("Segoe UI",10))
+        style.configure("Dash.TButton",background="#414b52",foreground=fg,borderwidth=0,padding=(8,6),font=("Segoe UI",12))
+        style.map("Dash.TButton",background=[("disabled","#263442"),("active","#505d65")],foreground=[("disabled","#8392a2")])
+        style.configure("Primary.TButton",background=accent,foreground="white",borderwidth=0,padding=(8,8),font=("Segoe UI",12,"bold"))
+        style.map("Primary.TButton",background=[("disabled","#28443e"),("active","#50776c")],foreground=[("disabled","#9aaea9")])
+        style.configure("Dash.TCheckbutton",background=panel,foreground=fg,font=("Segoe UI",12))
         style.map("Dash.TCheckbutton",background=[("active",panel)],foreground=[("disabled",muted)])
-        style.configure("Dash.TEntry",fieldbackground="#101a24",foreground=fg,insertcolor=fg,padding=5)
-        style.configure("Dash.Horizontal.TProgressbar",background="#31c59b",troughcolor="#101a24",borderwidth=0,thickness=12)
+        style.configure("Dash.TEntry",fieldbackground="#262d33",foreground=fg,insertcolor=fg,padding=7,bordercolor="#58636c",lightcolor="#58636c",darkcolor="#58636c")
+        style.map("Dash.TEntry",bordercolor=[("focus","#91b3a8")],lightcolor=[("focus","#91b3a8")],darkcolor=[("focus","#91b3a8")])
+        style.configure("Dash.Horizontal.TProgressbar",background="#83b5a3",troughcolor="#262d33",borderwidth=0,thickness=12)
         root.geometry("1200x740"); root.minsize(760,480)
         outer=ttk.Frame(root,style="Dash.TFrame",padding=12); outer.pack(fill="both",expand=True)
         header=ttk.Frame(outer,style="Dash.TFrame"); header.pack(fill="x",pady=(0,8))
         ttk.Label(header,text="KARAOKE AI STUDIO",style="Brand.TLabel").pack(side="left")
-        ttk.Label(header,text="LOCAL  •  V0.15.13",style="Dash.TLabel").pack(side="right")
+        ttk.Label(header,text="LOCAL  •  V0.15.15",style="Dash.TLabel").pack(side="right")
         # Footer is allocated before the flexible body: progress never disappears below the viewport.
         footer=ttk.Frame(outer,style="Panel.TFrame",padding=10); footer.pack(side="bottom",fill="x",pady=(8,0))
         self.status_label=ttk.Label(footer,textvariable=self.status,style="Panel.TLabel",wraplength=700); self.status_label.pack(anchor="w",fill="x")
@@ -270,7 +280,7 @@ class Studio:
         ttk.Label(loghead,text="03  /  NHẬT KÝ XỬ LÝ",style="Heading.TLabel").pack(side="left")
         button(loghead,"Mở thư mục",self.open_folder).pack(side="right")
         scroll=ttk.Scrollbar(logs); scroll.pack(side="right",fill="y")
-        self.log=tk.Text(logs,height=5,wrap="word",state="disabled",yscrollcommand=scroll.set,bg="#101a24",fg="#c4d4e4",insertbackground=fg,relief="flat",font=("Consolas",10),padx=6,pady=5)
+        self.log=tk.Text(logs,height=5,wrap="word",state="disabled",yscrollcommand=scroll.set,bg="#262d33",fg="#c4d4e4",insertbackground=fg,relief="flat",font=("Consolas",11),padx=6,pady=5)
         self.log.pack(fill="both",expand=True); scroll.config(command=self.log.yview)
         def resize_status(e): self.status_label.configure(wraplength=max(250,e.width-24))
         footer.bind("<Configure>",resize_status)
@@ -948,6 +958,15 @@ class Studio:
                 temp.unlink(missing_ok=True)
         self.task(work)
 if __name__=="__main__":
+    # Set process DPI awareness before Tk creates any native window.
+    if sys.platform=="win32":
+        import ctypes
+        try:
+            if not ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+                ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except (AttributeError,OSError):
+            try: ctypes.windll.user32.SetProcessDPIAware()
+            except (AttributeError,OSError): pass
     root=tk.Tk(); studio=Studio(root)
     if sys.stdout is None: sys.stdout=QueueWriter(studio.emit)
     if sys.stderr is None: sys.stderr=QueueWriter(studio.emit)
