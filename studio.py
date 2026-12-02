@@ -261,6 +261,7 @@ class Studio:
         ttk.Label(actions,text="QUẢN LÝ DỰ ÁN",style="Heading.TLabel").pack(anchor="w",pady=(10,4))
         button(actions,"Thư viện dự án / xuất hàng loạt",self.library).pack(fill="x",pady=3)
         pair(actions,[("Mở dự án",self.reopen),("Đổi tên",self.rename_project)])
+        button(actions,"Xuất bản / tài khoản V1.2",self.publication).pack(fill="x",pady=3)
         button(actions,"Mở thư mục dự án",self.open_folder).pack(fill="x",pady=3)
         wheel_scope(content)
         logs=ttk.Frame(body,style="Panel.TFrame",padding=8); body.add(logs,weight=1)
@@ -796,6 +797,10 @@ class Studio:
         ttk.Button(row,text="Sửa từ đã chọn",command=edit).pack(side="left",padx=5)
         ttk.Button(row,text="Lưu thời gian",command=save).pack(side="right")
         tree.bind("<Double-1>",lambda e:edit())
+    def publication(self):
+        if self.busy or not self.project: return messagebox.showinfo("Xuất bản","Mở dự án trước.")
+        from publication import show_dialog
+        show_dialog(self.root,self.project)
     def open_folder(self):
         import os
         os.startfile(str(self.project or ROOT))
@@ -808,6 +813,7 @@ class Studio:
         cfg=p/"editor_settings.json"
         if cfg.exists(): h.update(cfg.read_bytes())
         h.update(Path(__file__).with_name("editor_settings.py").read_bytes())
+        h.update(Path(__file__).with_name("logo_overlay.py").read_bytes())
         for file in [p/"source.wav",p/"beat.wav"]+([Path(bg).resolve()] if bg else []):
             st=file.stat()
             h.update(str((str(file),st.st_size,st.st_mtime_ns)).encode("utf-8"))
@@ -874,6 +880,8 @@ class Studio:
             make_ass(words,p/"lyrics.ass",vertical,settings)
             export_text(words,p)
             w,h=(1080,1920) if vertical else (1920,1080)
+            from logo_overlay import append_logo
+            append_logo(p/"lyrics.ass",w,h,settings,total)
             args=["ffmpeg","-y","-nostats","-progress","pipe:1"]
             if bg and Path(bg).suffix.lower() in VIDEO:
                 if settings["mode"]!="original": args+=["-stream_loop","-1"]
