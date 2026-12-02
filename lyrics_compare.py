@@ -312,6 +312,9 @@ def open_compare(studio,p):
                 b=simpledialog.askfloat("Tách phân đoạn",f"Chữ {ms[split].group()} bắt đầu hát (giây):",initialvalue=max(a,b),parent=win,minvalue=a,maxvalue=total)
                 if b is None: return
             result=segment_retime(words,split,a,b,total)
+            result[split]["section_start_id"]=result[split].get("section_start_id") or uuid.uuid4().hex
+            result[split]["section_previous_end"]=a
+            result[split]["section_break_start"]=b
             base[:]=result
             state.setdefault("manual_breaks",[]).append([a,b])
             current.set(f"Đã tách đoạn tại chữ {ms[split].group()}: {a:.2f}–{b:.2f}s. Nhấn Lưu lời chính thức.")
