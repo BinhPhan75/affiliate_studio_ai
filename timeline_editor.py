@@ -144,7 +144,7 @@ class Editor(QMainWindow):
         self.words,_=normalize_words(json.loads(raw.read_text(encoding="utf-8-sig")),self.total)
         self.history=[]; self.future=[]; self.dirty=False; self.index=0; self.left=0.; self.span=min(20.,self.total); self.updating=False; self.loop_range=None; self.tap_marks=[]; self.tap_ids=[]; self.export_process=None
         self.peaks=[]; self.vocal_peaks=[]; self.beat_peaks=[]; self.tone_process=None; self.tone_file=None; self.settings=load_settings(self.p); self.video_path=None
-        self.setWindowTitle("Karaoke AI Studio V0.15.13 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
+        self.setWindowTitle("Karaoke AI Studio V0.15.14 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
         self.player=QMediaPlayer(self); self.audio=QAudioOutput(self); self.player.setAudioOutput(self.audio)
         self.video=QMediaPlayer(self); self.sink=QVideoSink(self); self.video.setVideoSink(self.sink); self.sink.videoFrameChanged.connect(self.video_frame)
         self.video.errorOccurred.connect(lambda *a:self.statusBar().showMessage("Lỗi video nền: "+self.video.errorString()))
@@ -153,7 +153,7 @@ class Editor(QMainWindow):
         def button(row,text,fn):
             b=QPushButton(text); b.clicked.connect(fn); row.addWidget(b); return b
         button(toolbar,"Lưu lời & timing",self.save); button(toolbar,"Xuất phụ đề",self.export_subtitles); button(toolbar,"Xuất MP4",self.export_video); button(toolbar,"Hoàn tác",self.undo); button(toolbar,"Làm lại",self.redo)
-        button(toolbar,"Thêm đoạn lời",self.insert_lyrics); button(toolbar,"Nhạc dạo",self.mark_interlude); button(toolbar,"Về chữ đầu",lambda:self.select(0,True)); button(toolbar,"Chữ nghi sai tiếp theo",self.next_bad)
+        button(toolbar,"Thêm đoạn lời",self.insert_lyrics); button(toolbar,"Nhạc dạo",self.mark_interlude); button(toolbar,"Căn lại nhóm chữ",self.retime_selection); button(toolbar,"Về chữ đầu",lambda:self.select(0,True)); button(toolbar,"Chữ nghi sai tiếp theo",self.next_bad)
         toolbar.addStretch(); button(toolbar,"Toàn màn hình (F11)",self.toggle_fullscreen)
         vertical_split=QSplitter(Qt.Orientation.Vertical); layout.addWidget(vertical_split,1); vertical_split.setChildrenCollapsible(False)
         split=QSplitter(); vertical_split.addWidget(split); split.setChildrenCollapsible(False)
@@ -186,6 +186,7 @@ class Editor(QMainWindow):
         button(rl,"Nghe lặp vùng đã chọn",self.listen_loop)
         button(rl,"Dừng nghe lặp",self.stop_loop)
         button(rl,"Dịch thời gian nhóm chữ",self.shift_selected)
+        button(rl,"Căn lại nhóm chữ trong khoảng hát",self.retime_selection)
         button(rl,"Chọn cả câu hiện tại",self.select_line)
         button(rl,"Bắt đầu ghi nhịp nhóm",self.begin_tap)
         button(rl,"Hủy ghi nhịp",self.cancel_tap)
@@ -345,6 +346,32 @@ class Editor(QMainWindow):
             self.statusBar().showMessage("Không áp dụng: nhóm chữ bị chồng thời gian hoặc vượt giới hạn bài."); return False
         self.history.append(copy.deepcopy(self.words)); self.history=self.history[-50:]; self.future.clear()
         self.words=candidate; self.dirty=True; self.refresh(); self.select(self.index); self.tick(self.player.position()); return True
+    def retime_selection(self):
+        """Move an explicitly selected contiguous lyric span into a confirmed singing interval."""
+        if self.export_process is not None or self.tap_ids: return
+        ids=self.selected_ids()
+        if ids!=list(range(ids[0],ids[-1]+1)):
+            QMessageBox.warning(self,"Căn lại nhóm chữ","Chọn các chữ liên tiếp trong danh sách bên trái."); return
+        self.player.pause()
+        lo=self.words[ids[0]-1]["end"] if ids[0] else 0
+        hi=self.words[ids[-1]+1]["start"] if ids[-1]+1<len(self.words) else self.total
+        if hi-lo<len(ids)*.01:
+            QMessageBox.warning(self,"Căn lại nhóm chữ","Không đủ khoảng trống. Chọn thêm những chữ bị gán sai liền kề."); return
+        t=min(hi,max(lo,self.player.position()/1000))
+        preview=" ".join(self.words[i]["word"] for i in ids)
+        a,ok=QInputDialog.getDouble(self,"Căn lại nhóm chữ",f"{preview[:160]}\nMốc ca sĩ bắt đầu hát (giây):",t,lo,hi,2)
+        if not ok: return
+        b,ok=QInputDialog.getDouble(self,"Căn lại nhóm chữ","Mốc kết thúc nhóm chữ (giây):",min(hi,a+max(.5,len(ids)*.45)),a,hi,2)
+        if not ok: return
+        start,end=round(a*100),round(b*100)
+        if end-start<len(ids):
+            QMessageBox.warning(self,"Căn lại nhóm chữ","Khoảng thời gian quá ngắn."); return
+        if not self.commit_group({i:((start+(end-start)*k//len(ids))/100,(start+(end-start)*(k+1)//len(ids))/100) for k,i in enumerate(ids)}):
+            QMessageBox.warning(self,"Căn lại nhóm chữ","Mốc mới chồng chữ liền kề. Chọn thêm nhóm chữ cần sửa."); return
+        for i in ids:
+            self.words[i].update(needs_review=True,timing_source="estimated_edit")
+        self.refresh(); self.select(ids[0]); self.seek(a); self.preview.update()
+        self.statusBar().showMessage("Đã căn lại nhóm chữ; nghe kiểm tra và lưu lời & timing.")
     def shift_selected(self):
         ids=self.selected_ids()
         d,ok=QInputDialog.getDouble(self,"Dịch thời gian",f"Dịch {len(ids)} chữ (giây; âm = sớm, dương = trễ)",0,-60,60,2)
