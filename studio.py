@@ -176,7 +176,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.15.17"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.15.18"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar(); self.youtube_video=tk.BooleanVar(value=False)
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -190,7 +190,7 @@ class Studio:
             if name in tkfont.names(root=root):
                 try: tkfont.nametofont(name,root=root).configure(family="Segoe UI",size=12)
                 except tk.TclError: pass
-        root.option_add("*Font","Segoe UI 12")
+        root.option_add("*Font", "TkDefaultFont")
         style.configure(".",font=("Segoe UI",12),background=panel,foreground=fg)
         style.configure("TFrame",background=panel)
         style.configure("TLabel",background=panel,foreground=fg)
@@ -216,7 +216,7 @@ class Studio:
         outer=ttk.Frame(root,style="Dash.TFrame",padding=12); outer.pack(fill="both",expand=True)
         header=ttk.Frame(outer,style="Dash.TFrame"); header.pack(fill="x",pady=(0,8))
         ttk.Label(header,text="KARAOKE AI STUDIO",style="Brand.TLabel").pack(side="left")
-        ttk.Label(header,text="LOCAL  •  V0.15.17",style="Dash.TLabel").pack(side="right")
+        ttk.Label(header,text="LOCAL  •  V0.15.18",style="Dash.TLabel").pack(side="right")
         # Footer is allocated before the flexible body: progress never disappears below the viewport.
         footer=ttk.Frame(outer,style="Panel.TFrame",padding=10); footer.pack(side="bottom",fill="x",pady=(8,0))
         self.status_label=ttk.Label(footer,textvariable=self.status,style="Panel.TLabel",wraplength=700); self.status_label.pack(anchor="w",fill="x")
