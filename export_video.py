@@ -17,6 +17,8 @@ def export(project,target):
     ass=p/(name+".ass"); temp=target.with_name(name+".mp4")
     try:
         make_ass(words,ass,vertical,settings)
+        from logo_overlay import append_logo
+        append_logo(ass,w,h,settings,total)
         args=["ffmpeg","-y","-nostats","-progress","pipe:1"]
         if bg and bg.suffix.lower() in VIDEO:
             if settings["mode"]!="original": args+=["-stream_loop","-1"]
