@@ -1,11 +1,13 @@
 """Conservative alignment checks and ASR-timed recovery; never invent missing lyrics."""
 from difflib import SequenceMatcher
 from lyrics_align import key
-def coverage_gaps(words,raw):
+def coverage_gaps(words,raw,include_edges=False):
     """Flag long missing intervals with substantial independent ASR evidence."""
     if not words or not raw: return []
     gaps=[]
-    bounds=[(0,float(words[0]["start"]))]+[(float(a["end"]),float(b["start"])) for a,b in zip(words,words[1:])]+[(float(words[-1]["end"]),float(raw[-1]["end"]))]
+    bounds=[(float(a["end"]),float(b["start"])) for a,b in zip(words,words[1:])]
+    if include_edges:
+        bounds=[(0,float(words[0]["start"]))]+bounds+[(float(words[-1]["end"]),float(raw[-1]["end"]))]
     for a,b in bounds:
         if b-a<20: continue
         inside=[w for w in raw if float(w["start"])>=a and float(w["end"])<=b]
