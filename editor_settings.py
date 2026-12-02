@@ -171,7 +171,7 @@ def lyric_schedule(words,settings):
     return out
 
 def lyric_gap(settings,font_size):
-    return max(22,round(font_size*0.90+2*settings["outline"]+settings["shadow"]))
+    return max(22,round(font_size*1.15+2*settings["outline"]+settings["shadow"]))
 
 def lyric_position(w,h,i,settings,font_size=None):
     fs=settings["size"] if font_size is None else font_size
