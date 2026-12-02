@@ -144,7 +144,7 @@ class Editor(QMainWindow):
         self.words,_=normalize_words(json.loads(raw.read_text(encoding="utf-8-sig")),self.total)
         self.history=[]; self.future=[]; self.dirty=False; self.index=0; self.left=0.; self.span=min(20.,self.total); self.updating=False; self.loop_range=None; self.tap_marks=[]; self.tap_ids=[]; self.export_process=None
         self.peaks=[]; self.vocal_peaks=[]; self.beat_peaks=[]; self.tone_process=None; self.tone_file=None; self.settings=load_settings(self.p); self.video_path=None
-        self.setWindowTitle("Karaoke AI Studio V0.15.11 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
+        self.setWindowTitle("Karaoke AI Studio V0.15.12 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
         self.player=QMediaPlayer(self); self.audio=QAudioOutput(self); self.player.setAudioOutput(self.audio)
         self.video=QMediaPlayer(self); self.sink=QVideoSink(self); self.video.setVideoSink(self.sink); self.sink.videoFrameChanged.connect(self.video_frame)
         self.video.errorOccurred.connect(lambda *a:self.statusBar().showMessage("Lỗi video nền: "+self.video.errorString()))
@@ -204,6 +204,8 @@ class Editor(QMainWindow):
             rl.addWidget(QLabel(label)); spin=QDoubleSpinBox(); spin.setDecimals(0); spin.setRange(lo,hi); spin.setValue(self.settings[k]); spin.valueChanged.connect(lambda v,k=k:self.setting(k,int(v))); rl.addWidget(spin)
             self.style_spins[k]=spin
             if k=="size": self.size_spin=spin
+        button(rl,"Đánh dấu nhạc dạo",self.mark_interlude)
+        button(rl,"Xóa vùng nhạc dạo đã đánh dấu",self.clear_interludes)
         self.fit_check=QCheckBox("Tự thu nhỏ nếu một chữ quá dài"); self.fit_check.setChecked(self.settings["auto_fit"]); rl.addWidget(self.fit_check); self.fit_check.toggled.connect(lambda v:self.setting("auto_fit",v))
         self.size_label=QLabel(); self.size_label.setWordWrap(True); rl.addWidget(self.size_label); self.update_size_label()
         self.font_label=QLabel("Font hiện tại: "+self.settings["font"]); self.font_label.setWordWrap(True); rl.addWidget(self.font_label)
@@ -478,6 +480,21 @@ class Editor(QMainWindow):
     def apply_word_next(self):
         if self.apply_word() and self.index+1<len(self.words):
             self.focus_word(self.index+1)
+    def mark_interlude(self):
+        self.player.pause()
+        t=self.player.position()/1000
+        a,ok=QInputDialog.getDouble(self,"Nhạc dạo","Bắt đầu nhạc dạo (giây):",t,0,self.total,2)
+        if not ok: return
+        b,ok=QInputDialog.getDouble(self,"Nhạc dạo","Kết thúc nhạc dạo / hát lại (giây):",min(self.total,a+10),a,self.total,2)
+        if not ok or b<=a: return
+        self.settings["manual_interludes"]=self.settings.get("manual_interludes",[])+[[a,b]]
+        if not self.settings["interlude"]:
+            self.settings["interlude"]=7; self.sync_style_controls()
+        self.dirty=True; self.preview.update()
+        self.statusBar().showMessage(f"Đã đánh dấu nhạc dạo {a:.2f}–{b:.2f}s. Lưu lời & timing để áp dụng khi xuất.")
+    def clear_interludes(self):
+        if QMessageBox.question(self,"Nhạc dạo","Xóa tất cả vùng nhạc dạo đánh dấu thủ công?")!=QMessageBox.StandardButton.Yes: return
+        self.settings["manual_interludes"]=[]; self.dirty=True; self.preview.update()
     def insert_lyrics(self):
         if self.export_process is not None or self.tap_ids: return
         from PySide6.QtWidgets import QDialog,QDialogButtonBox,QPlainTextEdit
