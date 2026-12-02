@@ -3,6 +3,7 @@ import sys, os, json, uuid, subprocess, traceback
 from pathlib import Path
 from editor_settings import load_settings, background, VIDEO, audio_filter, export_text
 from studio import duration, normalize_words, make_ass
+from alignment_guard import assess, issue_text
 
 def export(project,target):
     p=Path(project).resolve(); target=Path(target).resolve()
@@ -12,6 +13,9 @@ def export(project,target):
     total=duration(p/"beat.wav")
     ref=p/"words.reference.json"
     words,_=normalize_words(json.loads((ref if ref.exists() else p/"words.json").read_text(encoding="utf-8-sig")),total)
+    if ref.exists():
+        problem=issue_text(assess(words,json.loads((p/"words.json").read_text(encoding="utf-8-sig"))))
+        if problem: raise ValueError(problem+"\nCần khôi phục hoặc bổ sung lời trước khi xuất MP4.")
     vertical=settings["vertical"]; w,h=(1080,1920) if vertical else (1920,1080)
     name="export_"+uuid.uuid4().hex
     ass=p/(name+".ass"); temp=target.with_name(name+".mp4")
