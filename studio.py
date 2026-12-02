@@ -176,7 +176,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.15.16"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.15.17"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar(); self.youtube_video=tk.BooleanVar(value=False)
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -186,7 +186,10 @@ class Studio:
         root.configure(bg=bg)
         import tkinter.font as tkfont
         for name in ("TkDefaultFont","TkTextFont","TkMenuFont","TkHeadingFont","TkCaptionFont","TkSmallCaptionFont","TkIconFont","TkTooltipFont"):
-            tkfont.nametofont(name,root=root).configure(family="Segoe UI",size=12)
+            # Named fonts differ across Windows/Tk versions.
+            if name in tkfont.names(root=root):
+                try: tkfont.nametofont(name,root=root).configure(family="Segoe UI",size=12)
+                except tk.TclError: pass
         root.option_add("*Font","Segoe UI 12")
         style.configure(".",font=("Segoe UI",12),background=panel,foreground=fg)
         style.configure("TFrame",background=panel)
@@ -213,7 +216,7 @@ class Studio:
         outer=ttk.Frame(root,style="Dash.TFrame",padding=12); outer.pack(fill="both",expand=True)
         header=ttk.Frame(outer,style="Dash.TFrame"); header.pack(fill="x",pady=(0,8))
         ttk.Label(header,text="KARAOKE AI STUDIO",style="Brand.TLabel").pack(side="left")
-        ttk.Label(header,text="LOCAL  •  V0.15.16",style="Dash.TLabel").pack(side="right")
+        ttk.Label(header,text="LOCAL  •  V0.15.17",style="Dash.TLabel").pack(side="right")
         # Footer is allocated before the flexible body: progress never disappears below the viewport.
         footer=ttk.Frame(outer,style="Panel.TFrame",padding=10); footer.pack(side="bottom",fill="x",pady=(8,0))
         self.status_label=ttk.Label(footer,textvariable=self.status,style="Panel.TLabel",wraplength=700); self.status_label.pack(anchor="w",fill="x")
@@ -967,7 +970,19 @@ if __name__=="__main__":
         except (AttributeError,OSError):
             try: ctypes.windll.user32.SetProcessDPIAware()
             except (AttributeError,OSError): pass
-    root=tk.Tk(); studio=Studio(root)
-    if sys.stdout is None: sys.stdout=QueueWriter(studio.emit)
-    if sys.stderr is None: sys.stderr=QueueWriter(studio.emit)
-    root.mainloop()
+    try:
+        root=tk.Tk(); studio=Studio(root)
+        if sys.stdout is None: sys.stdout=QueueWriter(studio.emit)
+        if sys.stderr is None: sys.stderr=QueueWriter(studio.emit)
+        root.mainloop()
+    except Exception:
+        import traceback, tempfile
+        detail=traceback.format_exc()
+        log=Path(tempfile.gettempdir())/"KaraokeStudio-startup.log"
+        try: log.write_text(detail,encoding="utf-8")
+        except OSError: pass
+        if sys.platform=="win32":
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None,detail[-1800:]+"\n\nLog: "+str(log),"Karaoke AI Studio - Startup error",0x10)
+        else: raise
+
