@@ -1,0 +1,167 @@
+"""Two-pane lyric proofreading using original ASR word timings."""
+import json, re, unicodedata, math, uuid, shutil, os
+from difflib import SequenceMatcher
+from pathlib import Path
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+def tokens(text):
+    return list(re.finditer(r"\S+",text))
+
+def compare_key(text):
+    # Keep Vietnamese accents; ignore case and surrounding punctuation only.
+    return "".join(c for c in unicodedata.normalize("NFC",text).casefold() if c.isalnum() or unicodedata.category(c).startswith("M"))
+
+def differences(left,right):
+    return [(tag,a,b,c,d) for tag,a,b,c,d in SequenceMatcher(None,[compare_key(m.group()) for m in tokens(left)],[compare_key(m.group()) for m in tokens(right)],autojunk=False).get_opcodes() if tag!="equal"]
+
+def format_words(words):
+    lines=[]; row=[]
+    for i,w in enumerate(words):
+        if row and (len(row)>=8 or w["start"]-words[i-1]["end"]>1.2 or ("line" in w and w.get("line")!=words[i-1].get("line"))):
+            lines.append(" ".join(row)); row=[]
+        row.append(w["word"].strip())
+    if row: lines.append(" ".join(row))
+    return "\n".join(lines)
+
+def corrected_words(base,text):
+    """One text token per ASR slot. Never shift timing by insertion/deletion."""
+    new=tokens(text)
+    if len(new)!=len(base):
+        raise ValueError(f"Bản AI có {len(new)} chữ; cần đúng {len(base)} mốc thời gian. Sửa từng chữ, không thêm/xóa chữ trong bản AI.")
+    result=[]
+    for old,m in zip(base,new):
+        w=dict(old); word=m.group()
+        if word!=old["word"].strip():
+            w.update(word=word,text_source="manual",needs_review=False)
+        result.append(w)
+    return result
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+def atomic(path,data):
+    tmp=path.with_name(path.name+"."+uuid.uuid4().hex+".tmp")
+    try:
+        tmp.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8")
+        os.replace(tmp,path)
+    finally: tmp.unlink(missing_ok=True)
+
+def open_compare(studio,p):
+    from studio import normalize_words,duration
+    raw_path=p/"words.json"; dest=p/"words.reference.json"; saved=p/"reference_lyrics.json"
+    try:
+        total=duration(p/"beat.wav")
+        raw,_=normalize_words(read_json(raw_path),total)
+        # Old projects may contain multi-token ASR segments; require explicit timing review rather than invent slots.
+        if any(len(tokens(w["word"]))!=1 for w in raw): raise ValueError("Dữ liệu AI có mốc chứa nhiều chữ. Hãy chỉnh trong Timeline trước.")
+        base=raw
+        if dest.exists():
+            previous=read_json(dest)
+            # Resume corrections and manual timing only if explicitly saved by this editor
+            # or if the old text has the same slot count and identical timing.
+            if len(previous)==len(raw) and (all(w.get("proofread_asr") for w in previous) or all(abs(float(x["start"])-y["start"])<.011 and abs(float(x["end"])-y["end"])<.011 for x,y in zip(previous,raw))):
+                base,_=normalize_words(previous,total)
+        if any(len(tokens(w["word"]))!=1 for w in base): raise ValueError("Bản đã lưu có mốc chứa nhiều chữ.")
+        manual=""
+        if saved.exists():
+            old=read_json(saved)
+            if old.get("kind")=="txt": manual=old.get("text","")
+    except Exception as e:
+        messagebox.showerror("Đối chiếu lời",str(e)); return
+    win=tk.Toplevel(studio.root); win.title("Nhập và đối chiếu lời — Karaoke AI Studio"); win.geometry("1200x740"); win.minsize(760,480); win.transient(studio.root); win.grab_set()
+    top=ttk.Frame(win,padding=10); top.pack(fill="x")
+    ttk.Label(top,text="ĐỐI CHIẾU LỜI BÀI HÁT",font=("Segoe UI",15,"bold")).pack(anchor="w")
+    ttk.Label(top,text="Bản bên phải dùng để xuất karaoke. Bôi vàng = khác biệt; sửa từng chữ bên phải để giữ mốc nhạc. Bên trái chỉ là lời tham khảo.",wraplength=1000).pack(anchor="w",pady=5)
+    pane=ttk.Panedwindow(win,orient="horizontal"); pane.pack(fill="both",expand=True,padx=10)
+    def panel(title):
+        f=ttk.Frame(pane,padding=5); pane.add(f,weight=1)
+        ttk.Label(f,text=title,font=("Segoe UI",11,"bold")).pack(anchor="w",pady=4)
+        body=ttk.Frame(f); body.pack(fill="both",expand=True)
+        t=tk.Text(body,wrap="word",undo=True,font=("Segoe UI",13),padx=10,pady=10,bg="#ffffff",fg="#172338",insertbackground="#172338")
+        sb=ttk.Scrollbar(body,command=t.yview); t.configure(yscrollcommand=sb.set); sb.pack(side="right",fill="y"); t.pack(fill="both",expand=True)
+        t.tag_configure("diff",background="#ffe36b",foreground="#172338")
+        return t
+    left=panel("01 / LỜI NHẬP THỦ CÔNG"); right=panel("02 / LỜI AI — BẢN DÙNG CHO KARAOKE")
+    left.insert("1.0",manual); right.insert("1.0",format_words(base))
+    left.edit_reset(); right.edit_reset()
+    status=tk.StringVar(); current=tk.StringVar(); bar=ttk.Frame(win,padding=10); bar.pack(fill="x")
+    ttk.Label(bar,textvariable=status,wraplength=1000).pack(anchor="w")
+    ttk.Label(bar,textvariable=current).pack(anchor="w")
+    actions=ttk.Frame(bar); actions.pack(fill="x",pady=6)
+    state={"diffs":[],"cursor":-1,"job":None}
+    def contents(t): return t.get("1.0","end-1c")
+    def mark(t,ms,a,b):
+        if a<b: t.tag_add("diff",f"1.0+{ms[a].start()}c",f"1.0+{ms[b-1].end()}c")
+    def refresh():
+        state["job"]=None
+        a,b=contents(left),contents(right); lt,rt=tokens(a),tokens(b)
+        for t in (left,right): t.tag_remove("diff","1.0","end")
+        ds=differences(a,b) if lt else []
+        for _,i,j,k,l in ds: mark(left,lt,i,j); mark(right,rt,k,l)
+        state["diffs"]=ds; state["cursor"]=-1
+        status.set(f"Thủ công: {len(lt)} chữ | AI: {len(rt)}/{len(base)} mốc | {len(ds)} vùng khác biệt"+(" | Số chữ AI thay đổi: chưa thể lưu" if len(rt)!=len(base) else ""))
+    def changed(event):
+        t=event.widget
+        if not t.edit_modified(): return
+        t.edit_modified(False)
+        if state["job"] is not None: win.after_cancel(state["job"])
+        state["job"]=win.after(220,refresh)
+    def next_diff():
+        ds=state["diffs"]
+        if not ds: return
+        state["cursor"]=(state["cursor"]+1)%len(ds)
+        _,a,b,c,d=ds[state["cursor"]]
+        for t,i,j in ((left,a,b),(right,c,d)):
+            ms=tokens(contents(t))
+            if not ms: continue
+            pos=ms[min(i,len(ms)-1)].start(); idx=f"1.0+{pos}c"
+            t.see(idx); t.mark_set("insert",idx); t.tag_remove("sel","1.0","end")
+            if i<j: t.tag_add("sel",idx,f"1.0+{ms[j-1].end()}c")
+        right.focus_set()
+    def copy_diff():
+        ds=state["diffs"]; idx=state["cursor"]
+        if not 0<=idx<len(ds): return
+        _,a,b,c,d=ds[idx]
+        if b-a!=d-c or a==b:
+            messagebox.showwarning("Giữ timing","Hai vùng không cùng số chữ. Hãy sửa từng chữ bên AI; không tự thêm/xóa mốc.",parent=win); return
+        lt,rt=tokens(contents(left)),tokens(contents(right))
+        # Replace each slot separately, preserving line breaks.
+        for i in range(d-c-1,-1,-1):
+            m=rt[c+i]; right.replace(f"1.0+{m.start()}c",f"1.0+{m.end()}c",lt[a+i].group())
+        refresh()
+    def import_text():
+        f=filedialog.askopenfilename(parent=win,filetypes=[("Lời TXT","*.txt"),("Tất cả","*.*")])
+        if f:
+            try:
+                val=Path(f).read_text(encoding="utf-8-sig"); left.delete("1.0","end"); left.insert("1.0",val); refresh()
+            except Exception as e: messagebox.showerror("Nhập lời",str(e),parent=win)
+    def show_time(event=None):
+        ms=tokens(contents(right))
+        pos=len(right.get("1.0","insert"))
+        i=next((i for i,m in enumerate(ms) if m.start()<=pos<=m.end()),None)
+        if i is not None and len(ms)==len(base):
+            w=base[i]; current.set(f"Mốc chữ {i+1}: {w['start']:.2f} – {w['end']:.2f} giây")
+        else: current.set("")
+    def save():
+        try:
+            result=corrected_words(base,contents(right))
+            for w in result: w["proofread_asr"]=True
+            # Check unchanged timing before committing.
+            if any((w["start"],w["end"])!=(b["start"],b["end"]) for w,b in zip(result,base)): raise ValueError("Mốc thời gian bị thay đổi.")
+            if dest.exists(): shutil.copyfile(dest,p/("words.reference.before_proofread_"+uuid.uuid4().hex+".json"))
+            atomic(saved,{"kind":"txt","text":contents(left)})
+            atomic(dest,result)
+            messagebox.showinfo("Đã lưu",f"Đã lưu {len(result)} chữ từ bản AI. Mốc thời gian giữ nguyên; mở Timeline hoặc tạo lại preview.",parent=win)
+            win.destroy()
+        except Exception as e: messagebox.showerror("Lưu lời",str(e),parent=win)
+    def reset():
+        if messagebox.askyesno("Khôi phục","Bỏ chỉnh sửa bên AI chưa lưu và lấy lại dữ liệu AI gốc?",parent=win):
+            base[:]=raw; right.delete("1.0","end"); right.insert("1.0",format_words(base)); refresh()
+    for t in (left,right):
+        t.edit_modified(False); t.bind("<<Modified>>",changed)
+    right.bind("<ButtonRelease-1>",show_time); right.bind("<KeyRelease>",show_time)
+    for label,fn in [("Nhập TXT",import_text),("Khác biệt tiếp theo",next_diff),("Chép vùng tương ứng →",copy_diff),("Nghe nhạc gốc",studio.listen_original),("Lấy lại AI gốc",reset)]:
+        ttk.Button(actions,text=label,command=fn).pack(side="left",padx=3)
+    ttk.Button(actions,text="Lưu bản AI dùng karaoke",command=save).pack(side="right",padx=3)
+    refresh()
