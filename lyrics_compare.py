@@ -18,8 +18,10 @@ def differences(left,right):
 def format_words(words):
     lines=[]; row=[]
     for i,w in enumerate(words):
-        if row and (len(row)>=8 or w["start"]-words[i-1]["end"]>1.2 or ("line" in w and w.get("line")!=words[i-1].get("line"))):
+        if row and (w.get("line")!=words[i-1].get("line") or (w.get("line") is None and (len(row)>=8 or w["start"]-words[i-1]["end"]>1.2))):
             lines.append(" ".join(row)); row=[]
+            prev=words[i-1].get("line"); cur=w.get("line")
+            if isinstance(prev,int) and isinstance(cur,int) and cur>prev+1: lines.extend([""]*min(100,cur-prev-1))
         row.append(w["word"].strip())
     if row: lines.append(" ".join(row))
     return "\n".join(lines)
@@ -63,6 +65,10 @@ def corrected_words(base,text,total=None):
     if not new: raise ValueError("Lời chính thức không được để trống.")
     old_keys=[compare_key(w["word"]) for w in base]
     new_keys=[compare_key(m.group()) for m in new]
+    # Preserve explicit newline boundaries independently of word timing.
+    line_ids=[text.count("\n",0,m.start()) for m in new]
+    if old_keys==new_keys:
+        return [dict(w,word=m.group(),line=line_ids[i]) for i,(w,m) in enumerate(zip(base,new))]
     result=[]
     limit=round((total if total is not None else base[-1]["end"])*100)
     def put(w,j,review=False):
@@ -90,6 +96,8 @@ def corrected_words(base,text,total=None):
         for j in range(n):
             x=start+(end-start)*j//n; y=start+(end-start)*(j+1)//n
             result.append(dict(word=new[c+j].group(),start=x/100,end=y/100,text_source="manual",timing_source="estimated_edit",needs_review=True))
+    if len(result)!=len(new): raise ValueError("Số chữ sau căn chỉnh không khớp.")
+    for i,w in enumerate(result): w["line"]=line_ids[i]
     return result
 
 def read_json(path):
@@ -127,7 +135,7 @@ def open_compare(studio,p):
     win=tk.Toplevel(studio.root); win.title("Nhập và đối chiếu lời — Karaoke AI Studio"); win.geometry("1200x740"); win.minsize(760,480); win.transient(studio.root); win.grab_set()
     top=ttk.Frame(win,padding=10); top.pack(fill="x")
     ttk.Label(top,text="ĐỐI CHIẾU LỜI BÀI HÁT",font=("Segoe UI",15,"bold")).pack(anchor="w")
-    ttk.Label(top,text="Bản bên phải dùng để xuất karaoke. Bôi vàng = khác biệt; sửa, thêm hoặc xóa chữ bên phải; kiểm tra mốc ước tính. Bên trái chỉ là lời tham khảo.",wraplength=1000).pack(anchor="w",pady=5)
+    ttk.Label(top,text="Bản bên phải dùng để xuất karaoke. Enter để ngắt câu, giữ nguyên timing. Bôi vàng = khác biệt; sửa, thêm hoặc xóa chữ bên phải; kiểm tra mốc ước tính. Bên trái chỉ là lời tham khảo.",wraplength=1000).pack(anchor="w",pady=5)
     pane=ttk.Panedwindow(win,orient="horizontal")
     def panel(title):
         f=ttk.Frame(pane,padding=5); pane.add(f,weight=1)
