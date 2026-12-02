@@ -176,7 +176,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.15.9"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.15.10"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar(); self.youtube_video=tk.BooleanVar(value=False)
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -203,7 +203,7 @@ class Studio:
         outer=ttk.Frame(root,style="Dash.TFrame",padding=12); outer.pack(fill="both",expand=True)
         header=ttk.Frame(outer,style="Dash.TFrame"); header.pack(fill="x",pady=(0,8))
         ttk.Label(header,text="KARAOKE AI STUDIO",style="Brand.TLabel").pack(side="left")
-        ttk.Label(header,text="LOCAL  •  V0.15.9",style="Dash.TLabel").pack(side="right")
+        ttk.Label(header,text="LOCAL  •  V0.15.10",style="Dash.TLabel").pack(side="right")
         # Footer is allocated before the flexible body: progress never disappears below the viewport.
         footer=ttk.Frame(outer,style="Panel.TFrame",padding=10); footer.pack(side="bottom",fill="x",pady=(8,0))
         self.status_label=ttk.Label(footer,textvariable=self.status,style="Panel.TLabel",wraplength=700); self.status_label.pack(anchor="w",fill="x")
@@ -857,6 +857,13 @@ class Studio:
         except (ValueError,OSError) as e: return messagebox.showerror("Cấu hình",str(e))
         file=p/("preview_original_vertical.mp4" if vertical else "preview_original.mp4")
         if not file.is_file(): return messagebox.showinfo("Kiểm tra","Tạo bản kiểm tra trước.")
+        marker=p/("preview_vertical.json" if vertical else "preview.json")
+        try:
+            settings=load_settings(p)
+            bg=str(background(p,settings) or "") if (p/"editor_settings.json").exists() else self.bg.get()
+            valid=json.loads(marker.read_text(encoding="utf-8"))["signature"]==self.preview_signature(p,vertical,bg)
+        except (OSError,ValueError,KeyError): valid=False
+        if not valid: return messagebox.showinfo("Preview đã cũ","Lời hoặc thiết kế đã thay đổi. Hãy tạo lại bản kiểm tra trước khi mở.")
         os.startfile(str(file))
     def render(self,preview=False):
         p=self.project; vertical=self.vertical.get(); bg=self.bg.get()
