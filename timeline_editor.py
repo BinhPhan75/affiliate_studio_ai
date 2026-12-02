@@ -29,7 +29,7 @@ class Timeline(QWidget):
     def x(self,t): return 96+(t-self.e.left)*max(1,self.width()-104)/self.e.span
     def t(self,x): return self.e.left+(x-96)*self.e.span/max(1,self.width()-104)
     def paintEvent(self,event):
-        p=QPainter(self); p.fillRect(self.rect(),QColor("#10151c"))
+        p=QPainter(self); p.fillRect(self.rect(),QColor("#252b30"))
         e=self.e
         step=max(1,round(e.span/8))
         for t in range(int(e.left),int(e.left+e.span)+1,step):
@@ -49,10 +49,10 @@ class Timeline(QWidget):
             y=160+30*rows.get(id(w),0)
             p.fillRect(x,y,max(2,right-x),26,QColor("#23966b" if i in selected else "#85533b" if e.bad(w) else "#394957"))
             p.setPen(QColor("#ffffff")); p.drawText(x+3,y+17,w["word"] if right-x>12 else "")
-        p.fillRect(0,20,94,self.height()-20,QColor("#20262e"))
+        p.fillRect(0,20,94,self.height()-20,QColor("#30373d"))
         p.setPen(QColor("#ced9e4"))
         for label,y in [("Video",39),("Nhạc gốc",72),("Vocal",106),("Beat",140),("Lời 1",178),("Lời 2",208)]: p.drawText(8,y,label)
-        p.setPen(QPen(QColor("#52efac"),2)); x=int(self.x(e.player.position()/1000)); p.drawLine(x,20,x,self.height())
+        p.setPen(QPen(QColor("#9bd4bd"),2)); x=int(self.x(e.player.position()/1000)); p.drawLine(x,20,x,self.height())
     def mousePressEvent(self,event):
         x=event.position().x(); y=event.position().y()
         if y>=160:
@@ -75,7 +75,7 @@ class Preview(QWidget):
     def paintEvent(self,event):
         from PySide6.QtCore import QRectF
         from PySide6.QtGui import QFont
-        p=QPainter(self); p.fillRect(self.rect(),QColor("#10151c"))
+        p=QPainter(self); p.fillRect(self.rect(),QColor("#252b30"))
         e=self.e; ratio=9/16 if e.settings["vertical"] else 16/9
         w=min(self.width(),self.height()*ratio); h=w/ratio
         x=(self.width()-w)/2; y=(self.height()-h)/2
@@ -144,7 +144,7 @@ class Editor(QMainWindow):
         self.words,_=normalize_words(json.loads(raw.read_text(encoding="utf-8-sig")),self.total)
         self.history=[]; self.future=[]; self.dirty=False; self.index=0; self.left=0.; self.span=min(20.,self.total); self.updating=False; self.loop_range=None; self.tap_marks=[]; self.tap_ids=[]; self.export_process=None
         self.peaks=[]; self.vocal_peaks=[]; self.beat_peaks=[]; self.tone_process=None; self.tone_file=None; self.settings=load_settings(self.p); self.video_path=None
-        self.setWindowTitle("Karaoke AI Studio V0.15.14 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
+        self.setWindowTitle("Karaoke AI Studio V0.15.15 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
         self.player=QMediaPlayer(self); self.audio=QAudioOutput(self); self.player.setAudioOutput(self.audio)
         self.video=QMediaPlayer(self); self.sink=QVideoSink(self); self.video.setVideoSink(self.sink); self.sink.videoFrameChanged.connect(self.video_frame)
         self.video.errorOccurred.connect(lambda *a:self.statusBar().showMessage("Lỗi video nền: "+self.video.errorString()))
@@ -659,8 +659,9 @@ class Editor(QMainWindow):
         self.ensure_visible(t); self.timeline.update()
 
 if __name__=="__main__":
-    app=QApplication(sys.argv); app.setStyle("Fusion")
-    app.setStyleSheet("QWidget{background:#20262e;color:#e7edf4} QPushButton{padding:5px;background:#34434c;border-radius:4px} QListWidget{background:#151a20} QDoubleSpinBox,QComboBox{background:#151a20;padding:5px}")
+    from PySide6.QtGui import QFont
+    app=QApplication(sys.argv); app.setStyle("Fusion"); app.setFont(QFont("Segoe UI",11))
+    app.setStyleSheet("QWidget{background:#30373d;color:#e0e5e9} QPushButton{padding:6px;background:#414b52;border:1px solid #525d65;border-radius:4px} QPushButton:hover{background:#505d65} QListWidget,QLineEdit,QPlainTextEdit,QDoubleSpinBox,QComboBox{background:#252c32;border:1px solid #58636c;padding:4px} QListWidget::item:selected{background:#42665c;color:#f0f2f1} QTabBar::tab{padding:7px;background:#414b52} QTabBar::tab:selected{background:#50665f}")
     try:
         p=sys.argv[1] if len(sys.argv)>1 else QFileDialog.getExistingDirectory(None,"Mở dự án karaoke")
         if p:
