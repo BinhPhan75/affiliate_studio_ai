@@ -100,6 +100,35 @@ def corrected_words(base,text,total=None):
     for i,w in enumerate(result): w["line"]=line_ids[i]
     return result
 
+def segment_retime(words,split,end1,start2,end2):
+    """Explicit section boundary: keep unaffected words, re-time only conflicting prefix/suffix."""
+    if not 0<split<len(words) or not 0<=end1<start2<end2:
+        raise ValueError("Mốc phân đoạn không hợp lệ.")
+    result=[dict(w) for w in words]
+    # First section: only repair the suffix crossing the confirmed end.
+    left=next((i for i,w in enumerate(result[:split]) if w["end"]>end1),split)
+    # Second section: repair the prefix starting before the confirmed onset.
+    right=split
+    while right<len(result) and result[right]["start"]<start2: right+=1
+    # Include at least the first word if the onset was explicitly corrected.
+    if right==split and abs(result[split]["start"]-start2)>.01: right+=1
+    def distribute(a,b,lo,hi):
+        n=b-a
+        if not n: return
+        x,y=round(lo*100),round(hi*100)
+        if y-x<n: raise ValueError("Khoảng phân đoạn quá ngắn cho số chữ cần sửa.")
+        for k,i in enumerate(range(a,b)):
+            result[i].update(start=(x+(y-x)*k//n)/100,end=(x+(y-x)*(k+1)//n)/100,timing_source="estimated_edit",needs_review=True)
+    if left<split:
+        lo=result[left-1]["end"] if left else result[0]["start"]
+        distribute(left,split,lo,end1)
+    if right>split:
+        hi=min(end2,result[right]["start"]) if right<len(result) else end2
+        distribute(split,right,start2,hi)
+    if any(not 0<=w["start"]<w["end"]<=end2 or (i and result[i-1]["end"]>w["start"]+1e-8) for i,w in enumerate(result)):
+        raise ValueError("Mốc phân đoạn chồng lời hoặc vượt thời lượng.")
+    return result
+
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
@@ -219,6 +248,13 @@ def open_compare(studio,p):
             if dest.exists(): shutil.copyfile(dest,p/("words.reference.before_proofread_"+uuid.uuid4().hex+".json"))
             atomic(saved,{"kind":"txt","text":contents(left)})
             atomic(dest,result)
+            if state.get("manual_break"):
+                from editor_settings import load_settings,save_settings
+                settings=load_settings(p)
+                span=state["manual_break"]
+                if span not in settings["manual_interludes"]: settings["manual_interludes"].append(span)
+                if not settings["interlude"]: settings["interlude"]=7
+                save_settings(p,settings)
             for name in ("preview.json","preview_vertical.json"): (p/name).unlink(missing_ok=True)
             messagebox.showinfo("Đã lưu",f"Đã lưu {len(result)} chữ từ bản AI. Mốc chữ không đổi được giữ lại; kiểm tra chữ có mốc ước tính trong Timeline.",parent=win)
             win.destroy()
@@ -234,14 +270,33 @@ def open_compare(studio,p):
             current.set("Đã ghép lại mốc từ AI gốc. Nghe kiểm tra rồi lưu lời chính thức.")
             refresh()
         except Exception as e: messagebox.showerror("Sửa timestamp",str(e),parent=win)
+    def split_sections():
+        from tkinter import simpledialog
+        try:
+            ms=tokens(contents(right))
+            pos=len(right.get("1.0","insert"))
+            split=next((i for i,m in enumerate(ms) if m.start()<=pos<m.end() or m.start()>=pos),None)
+            if split is None or split==0: raise ValueError("Đặt con trỏ ngay đầu chữ đầu tiên của đoạn hát 2 bên phải.")
+            words=corrected_words(base,contents(right),total)
+            a=simpledialog.askfloat("Tách phân đoạn",f"Đoạn 1 kết thúc ở giây nào? (trước chữ {ms[split].group()})",parent=win,minvalue=0,maxvalue=total)
+            if a is None: return
+            b=simpledialog.askfloat("Tách phân đoạn",f"Ca sĩ bắt đầu hát chữ {ms[split].group()} ở giây nào?",parent=win,minvalue=a,maxvalue=total)
+            if b is None: return
+            result=segment_retime(words,split,a,b,total)
+            base[:]=result
+            state["manual_break"]=[a,b]
+            current.set(f"Đã tách đoạn tại chữ {ms[split].group()}: {a:.2f}–{b:.2f}s. Nhấn Lưu lời chính thức.")
+            refresh()
+        except Exception as e: messagebox.showerror("Tách phân đoạn",str(e),parent=win)
     def reset():
         if messagebox.askyesno("Khôi phục","Bỏ chỉnh sửa bên AI chưa lưu và lấy lại dữ liệu AI gốc?",parent=win):
             base[:]=raw; right.delete("1.0","end"); right.insert("1.0",format_words(base)); refresh()
     for t in (left,right):
         t.edit_modified(False); t.bind("<<Modified>>",changed)
     right.bind("<ButtonRelease-1>",show_time); right.bind("<KeyRelease>",show_time)
-    for label,fn in [("Nhập TXT",import_text),("Khác biệt tiếp theo",next_diff),("Chép vùng tương ứng →",copy_diff),("Nghe nhạc gốc",studio.listen_original),("Sửa timestamp",repair_timing),("Lấy lại AI gốc",reset)]:
+    for label,fn in [("Nhập TXT",import_text),("Khác biệt tiếp theo",next_diff),("Chép vùng tương ứng →",copy_diff),("Nghe nhạc gốc",studio.listen_original),("Sửa timestamp",repair_timing),("Tách phân đoạn",split_sections),("Lấy lại AI gốc",reset)]:
         ttk.Button(actions,text=label,command=fn).pack(side="left",padx=3)
+    ttk.Button(top,text="TÁCH PHÂN ĐOẠN",command=split_sections).pack(anchor="e")
     ttk.Button(top,text="LƯU LỜI CHÍNH THỨC",command=save).pack(anchor="e",pady=(0,5))
     ttk.Button(actions,text="Lưu lời chính thức",command=save).pack(side="right",padx=3)
     win.bind("<Control-s>",lambda event: save())
