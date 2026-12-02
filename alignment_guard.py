@@ -7,7 +7,7 @@ def assess(words, raw):
     b=[key(w["word"]) for w in raw if key(w["word"])]
     sm=SequenceMatcher(None,a,b,autojunk=False)
     missing=[(j,k) for tag,i,h,j,k in sm.get_opcodes() if tag=="insert" and k-j>=8]
-    short=bool(b and len(a)<.75*len(b))
+    short=bool(b and len(a)<.75*len(b) and not all(w.get("proofread_asr") for w in words))
     return {"long_words":long,"reference_count":len(a),"asr_count":len(b),"possible_missing_repeat":short,"unmatched_asr_blocks":missing}
 def issue_text(report):
     problems=[]
