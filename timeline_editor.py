@@ -89,6 +89,14 @@ class Preview(QWidget):
         t=round(e.player.position()/10)
         rw,rh=(1080,1920) if e.settings["vertical"] else (1920,1080)
         scale=w/rw
+        if e.settings["logo_enabled"]:
+            from logo_overlay import geometry,bars
+            lx,ly,lz=geometry(rw,rh,e.settings); zz=lz*scale; ox=x+lx*scale; oy=y+ly*scale
+            for j,bh in enumerate(bars(t/100)):
+                p.fillRect(QRectF(ox+(115+j*28)*zz,oy+(48-bh)*zz,18*zz,bh*zz),QColor("#15cfdc"))
+            p.fillRect(QRectF(ox,oy+48*zz,460*zz,104*zz),QColor("#101723"))
+            for tx,ty,sz,color,label in [(14,47,57,"#ffffff","HoangMy"),(16,105,39,"#19dfe5","KARAOKE")]:
+                ff=QFont("Arial"); ff.setBold(True); ff.setPixelSize(max(1,round(sz*zz))); p.setFont(ff); p.setPen(QColor(color)); p.drawText(QRectF(ox+tx*zz,oy+ty*zz,440*zz,sz*zz*1.3),Qt.AlignmentFlag.AlignLeft,label)
         fs=actual_font_size(e.words,e.settings,rw)
         for i,(g,start,end,show,hold,restart) in enumerate(lyric_schedule(e.words,e.settings)):
             px,py=lyric_position(rw,rh,i,e.settings,fs)
@@ -175,13 +183,15 @@ class Editor(QMainWindow):
         button(rl,"Hủy ghi nhịp",self.cancel_tap)
         self.tap_label=QLabel(""); self.tap_label.setWordWrap(True); rl.addWidget(self.tap_label); rl.addStretch()
         rl=tab("Thiết kế"); rl.addWidget(QLabel("THIẾT KẾ KARAOKE"))
+        self.logo_check=QCheckBox("Hiển thị HoangMy Karaoke"); self.logo_check.setChecked(self.settings["logo_enabled"]); rl.addWidget(self.logo_check); self.logo_check.toggled.connect(lambda v:self.setting("logo_enabled",v))
+        self.logo_pos=QComboBox(); self.logo_pos.addItems(["Góc trên phải","Góc trên trái"]); self.logo_pos.setCurrentIndex(0 if self.settings["logo_position"]=="right" else 1); rl.addWidget(self.logo_pos); self.logo_pos.currentIndexChanged.connect(lambda i:self.setting("logo_position","right" if i==0 else "left"))
         self.mode=QComboBox(); self.mode.addItems(["Nền trơn","Ảnh nền","Video tải lên","Video gốc"]); self.mode.setCurrentIndex(["solid","image","video","original"].index(self.settings["mode"])); rl.addWidget(self.mode)
         self.mode.currentIndexChanged.connect(self.set_mode)
         button(rl,"Chọn ảnh / video nền",self.choose_background)
         button(rl,"Import video gốc",self.import_original)
         self.ratio=QCheckBox("Video dọc 9:16"); self.ratio.setChecked(self.settings["vertical"]); rl.addWidget(self.ratio); self.ratio.toggled.connect(lambda v:self.setting("vertical",v))
         self.style_spins={}
-        for label,k,lo,hi in [("Đếm ngược (giây)","countdown",0,10),("Cỡ chữ","size",24,160),("Căn giữa ngang (%)","x",50,50),("Vị trí dọc (%)","y",25,95),("Viền chữ","outline",0,12),("Bóng chữ","shadow",0,12),("Độ sáng nền (%)","brightness",20,150),("Nhạc dạo tối thiểu (0 = tắt)","interlude",0,60),("Đổi tone khi xuất (bán âm)","tone",-6,6)]:
+        for label,k,lo,hi in [("Kích thước logo (%)","logo_size",8,30),("Đếm ngược (giây)","countdown",0,10),("Cỡ chữ","size",24,160),("Căn giữa ngang (%)","x",50,50),("Vị trí dọc (%)","y",25,95),("Viền chữ","outline",0,12),("Bóng chữ","shadow",0,12),("Độ sáng nền (%)","brightness",20,150),("Nhạc dạo tối thiểu (0 = tắt)","interlude",0,60),("Đổi tone khi xuất (bán âm)","tone",-6,6)]:
             rl.addWidget(QLabel(label)); spin=QDoubleSpinBox(); spin.setDecimals(0); spin.setRange(lo,hi); spin.setValue(self.settings[k]); spin.valueChanged.connect(lambda v,k=k:self.setting(k,int(v))); rl.addWidget(spin)
             self.style_spins[k]=spin
             if k=="size": self.size_spin=spin
@@ -237,6 +247,8 @@ class Editor(QMainWindow):
         self.settings["x"]=50
         for k,spin in self.style_spins.items():
             spin.blockSignals(True); spin.setValue(self.settings[k]); spin.blockSignals(False)
+        self.logo_check.blockSignals(True); self.logo_check.setChecked(self.settings["logo_enabled"]); self.logo_check.blockSignals(False)
+        self.logo_pos.blockSignals(True); self.logo_pos.setCurrentIndex(0 if self.settings["logo_position"]=="right" else 1); self.logo_pos.blockSignals(False)
         self.ratio.blockSignals(True); self.ratio.setChecked(self.settings["vertical"]); self.ratio.blockSignals(False)
         self.mode.blockSignals(True); self.mode.setCurrentIndex(["solid","image","video","original"].index(self.settings["mode"])); self.mode.blockSignals(False)
         self.font_label.setText("Font hiện tại: "+self.settings["font"])
