@@ -52,6 +52,11 @@ class Timeline(QWidget):
         p.fillRect(0,20,94,self.height()-20,QColor("#30373d"))
         p.setPen(QColor("#ced9e4"))
         for label,y in [("Video",39),("Nhạc gốc",72),("Vocal",106),("Beat",140),("Lời 1",178),("Lời 2",208)]: p.drawText(8,y,label)
+        for word in e.words:
+            if word.get("section_start_id"):
+                sx=int(self.x(word["start"]))
+                if 96<=sx<=self.width():
+                    p.setPen(QPen(QColor("#e3bb71"),2)); p.drawLine(sx,20,sx,self.height()); p.drawText(sx+4,34,"Đầu đoạn")
         p.setPen(QPen(QColor("#9bd4bd"),2)); x=int(self.x(e.player.position()/1000)); p.drawLine(x,20,x,self.height())
     def mousePressEvent(self,event):
         x=event.position().x(); y=event.position().y()
@@ -144,7 +149,7 @@ class Editor(QMainWindow):
         self.words,_=normalize_words(json.loads(raw.read_text(encoding="utf-8-sig")),self.total)
         self.history=[]; self.future=[]; self.dirty=False; self.index=0; self.left=0.; self.span=min(20.,self.total); self.updating=False; self.loop_range=None; self.tap_marks=[]; self.tap_ids=[]; self.export_process=None
         self.peaks=[]; self.vocal_peaks=[]; self.beat_peaks=[]; self.tone_process=None; self.tone_file=None; self.settings=load_settings(self.p); self.video_path=None
-        self.setWindowTitle("Karaoke AI Studio V0.15.15 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
+        self.setWindowTitle("Karaoke AI Studio V0.15.16 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
         self.player=QMediaPlayer(self); self.audio=QAudioOutput(self); self.player.setAudioOutput(self.audio)
         self.video=QMediaPlayer(self); self.sink=QVideoSink(self); self.video.setVideoSink(self.sink); self.sink.videoFrameChanged.connect(self.video_frame)
         self.video.errorOccurred.connect(lambda *a:self.statusBar().showMessage("Lỗi video nền: "+self.video.errorString()))
@@ -153,7 +158,7 @@ class Editor(QMainWindow):
         def button(row,text,fn):
             b=QPushButton(text); b.clicked.connect(fn); row.addWidget(b); return b
         button(toolbar,"Lưu lời & timing",self.save); button(toolbar,"Xuất phụ đề",self.export_subtitles); button(toolbar,"Xuất MP4",self.export_video); button(toolbar,"Hoàn tác",self.undo); button(toolbar,"Làm lại",self.redo)
-        button(toolbar,"Thêm đoạn lời",self.insert_lyrics); button(toolbar,"Nhạc dạo",self.mark_interlude); button(toolbar,"Căn lại nhóm chữ",self.retime_selection); button(toolbar,"Về chữ đầu",lambda:self.select(0,True)); button(toolbar,"Chữ nghi sai tiếp theo",self.next_bad)
+        button(toolbar,"Thêm đoạn lời",self.insert_lyrics); button(toolbar,"Nhạc dạo",self.mark_interlude); button(toolbar,"Bắt đầu đoạn tại đây",self.anchor_section); button(toolbar,"Căn lại nhóm chữ",self.retime_selection); button(toolbar,"Về chữ đầu",lambda:self.select(0,True)); button(toolbar,"Chữ nghi sai tiếp theo",self.next_bad)
         toolbar.addStretch(); button(toolbar,"Toàn màn hình (F11)",self.toggle_fullscreen)
         vertical_split=QSplitter(Qt.Orientation.Vertical); layout.addWidget(vertical_split,1); vertical_split.setChildrenCollapsible(False)
         split=QSplitter(); vertical_split.addWidget(split); split.setChildrenCollapsible(False)
@@ -176,6 +181,7 @@ class Editor(QMainWindow):
         button(rl,"Sửa chữ (giữ nguyên timing)",self.apply_word)
         button(rl,"Sửa và sang chữ tiếp theo (Enter)",self.apply_word_next)
         button(rl,"Thêm đoạn hát tại vị trí phát",self.insert_lyrics)
+        button(rl,"Đặt đầu phân đoạn tại con trỏ",self.anchor_section)
         self.a=QDoubleSpinBox(); self.b=QDoubleSpinBox()
         for label,spin in [("Bắt đầu (giây)",self.a),("Kết thúc (giây)",self.b)]:
             rl.addWidget(QLabel(label)); spin.setRange(0,self.total); spin.setDecimals(2); spin.setSingleStep(.05); rl.addWidget(spin)
@@ -507,6 +513,41 @@ class Editor(QMainWindow):
     def apply_word_next(self):
         if self.apply_word() and self.index+1<len(self.words):
             self.focus_word(self.index+1)
+    def anchor_section(self):
+        if self.export_process is not None or self.tap_ids: return
+        self.player.pause()
+        from lyrics_compare import segment_retime
+        t=round(self.player.position()/1000,2)
+        anchors=[i for i,w in enumerate(self.words) if i and w.get("section_start_id")]
+        # Earlier releases stored only the interlude interval, not the word identity.
+        if not anchors:
+            for a,b in self.settings.get("manual_interludes",[]):
+                candidates=[i for i,w in enumerate(self.words) if i and abs(w["start"]-b)<.05]
+                if len(candidates)==1: anchors.extend(candidates)
+        anchors=sorted(set(anchors))
+        options=[f"Đoạn {k+2}: chữ {i+1} — {' '.join(w['word'] for w in self.words[i:i+6])} ({self.words[i]['start']:.2f}s)" for k,i in enumerate(anchors)]
+        options.append("Dùng chữ đang chọn trong danh sách làm đầu đoạn")
+        choice,ok=QInputDialog.getItem(self,"Bắt đầu đoạn tại đây",f"Mốc con trỏ: {t:.2f}s. Chọn phân đoạn:",options,0,False)
+        if not ok: return
+        i=anchors[options.index(choice)] if choice!=options[-1] else self.index
+        if i<=0 or i>=len(self.words):
+            QMessageBox.warning(self,"Phân đoạn","Chọn chữ đầu tiên của đoạn hát tiếp theo."); return
+        old=self.words[i]
+        previous_end=float(old.get("section_previous_end",self.words[i-1]["end"]))
+        matching=[(a,b) for a,b in self.settings.get("manual_interludes",[]) if abs(b-float(old.get("section_break_start",old["start"])))<.06]
+        if matching: previous_end=matching[0][0]
+        if t<=previous_end:
+            QMessageBox.warning(self,"Phân đoạn","Mốc mới phải nằm sau khi đoạn trước kết thúc."); return
+        if QMessageBox.question(self,"Xác nhận",f"Đặt chữ {old['word']} tại {t:.2f}s, giữ các mốc không bị ảnh hưởng?")!=QMessageBox.StandardButton.Yes: return
+        try:
+            candidate=segment_retime(self.words,i,previous_end,t,self.total)
+            candidate[i].update(section_start_id=old.get("section_start_id") or uuid.uuid4().hex,section_previous_end=previous_end,section_break_start=t)
+        except ValueError as e:
+            QMessageBox.warning(self,"Phân đoạn",str(e)); return
+        self.history.append(copy.deepcopy(self.words)); self.history=self.history[-50:]; self.future.clear()
+        self.words=candidate; self.index=i
+        self.dirty=True; self.refresh(); self.select(i); self.seek(t); self.preview.update(); self.timeline.update()
+        self.statusBar().showMessage(f"Đã đặt đầu đoạn tại {t:.2f}s. Nghe kiểm tra rồi lưu lời & timing.")
     def mark_interlude(self):
         self.player.pause()
         t=self.player.position()/1000
