@@ -24,17 +24,39 @@ def format_words(words):
     if row: lines.append(" ".join(row))
     return "\n".join(lines)
 
-def corrected_words(base,text):
-    """One text token per ASR slot. Never shift timing by insertion/deletion."""
+def corrected_words(base,text,total=None):
+    """Map edits locally between matching words; never shift all later timestamps."""
     new=tokens(text)
-    if len(new)!=len(base):
-        raise ValueError(f"Bản AI có {len(new)} chữ; cần đúng {len(base)} mốc thời gian. Sửa từng chữ, không thêm/xóa chữ trong bản AI.")
+    if not new: raise ValueError("Lời chính thức không được để trống.")
+    old_keys=[compare_key(w["word"]) for w in base]
+    new_keys=[compare_key(m.group()) for m in new]
     result=[]
-    for old,m in zip(base,new):
-        w=dict(old); word=m.group()
-        if word!=old["word"].strip():
-            w.update(word=word,text_source="manual",needs_review=False)
+    limit=round((total if total is not None else base[-1]["end"])*100)
+    def put(w,j,review=False):
+        w=dict(w); word=new[j].group()
+        if word!=w["word"].strip(): w.update(word=word,text_source="manual")
+        if review: w.update(needs_review=True,timing_source="estimated_edit")
         result.append(w)
+    for tag,a,b,c,d in SequenceMatcher(None,old_keys,new_keys,autojunk=False).get_opcodes():
+        if tag=="delete": continue
+        if tag=="equal" or (tag=="replace" and b-a==d-c):
+            for i,j in zip(range(a,b),range(c,d)): put(base[i],j)
+            continue
+        lo=round(base[a-1]["end"]*100) if a else 0
+        hi=round(base[b]["start"]*100) if b<len(base) else limit
+        if b>a:
+            start=max(lo,round(base[a]["start"]*100))
+            end=min(hi,round(base[b-1]["end"]*100))
+        else:
+            start=lo; end=hi
+        n=d-c
+        if end-start<n:
+            start=lo; end=hi
+        if end-start<n:
+            raise ValueError("Không đủ khoảng thời gian để thêm chữ ở vị trí "+str(c+1)+". Hãy chỉnh timing của chữ lân cận trước.")
+        for j in range(n):
+            x=start+(end-start)*j//n; y=start+(end-start)*(j+1)//n
+            result.append(dict(word=new[c+j].group(),start=x/100,end=y/100,text_source="manual",timing_source="estimated_edit",needs_review=True))
     return result
 
 def read_json(path):
@@ -60,7 +82,7 @@ def open_compare(studio,p):
             previous=read_json(dest)
             # Resume corrections and manual timing only if explicitly saved by this editor
             # or if the old text has the same slot count and identical timing.
-            if len(previous)==len(raw) and (all(w.get("proofread_asr") for w in previous) or all(abs(float(x["start"])-y["start"])<.011 and abs(float(x["end"])-y["end"])<.011 for x,y in zip(previous,raw))):
+            if previous and (all(w.get("proofread_asr") for w in previous) or (len(previous)==len(raw) and all(abs(float(x["start"])-y["start"])<.011 and abs(float(x["end"])-y["end"])<.011 for x,y in zip(previous,raw)))):
                 base,_=normalize_words(previous,total)
         if any(len(tokens(w["word"]))!=1 for w in base): raise ValueError("Bản đã lưu có mốc chứa nhiều chữ.")
         manual=""
@@ -72,7 +94,7 @@ def open_compare(studio,p):
     win=tk.Toplevel(studio.root); win.title("Nhập và đối chiếu lời — Karaoke AI Studio"); win.geometry("1200x740"); win.minsize(760,480); win.transient(studio.root); win.grab_set()
     top=ttk.Frame(win,padding=10); top.pack(fill="x")
     ttk.Label(top,text="ĐỐI CHIẾU LỜI BÀI HÁT",font=("Segoe UI",15,"bold")).pack(anchor="w")
-    ttk.Label(top,text="Bản bên phải dùng để xuất karaoke. Bôi vàng = khác biệt; sửa từng chữ bên phải để giữ mốc nhạc. Bên trái chỉ là lời tham khảo.",wraplength=1000).pack(anchor="w",pady=5)
+    ttk.Label(top,text="Bản bên phải dùng để xuất karaoke. Bôi vàng = khác biệt; sửa, thêm hoặc xóa chữ bên phải; kiểm tra mốc ước tính. Bên trái chỉ là lời tham khảo.",wraplength=1000).pack(anchor="w",pady=5)
     pane=ttk.Panedwindow(win,orient="horizontal")
     def panel(title):
         f=ttk.Frame(pane,padding=5); pane.add(f,weight=1)
@@ -100,7 +122,7 @@ def open_compare(studio,p):
         ds=differences(a,b) if lt else []
         for _,i,j,k,l in ds: mark(left,lt,i,j); mark(right,rt,k,l)
         state["diffs"]=ds; state["cursor"]=-1
-        status.set(f"Thủ công: {len(lt)} chữ | AI: {len(rt)}/{len(base)} mốc | {len(ds)} vùng khác biệt"+(" | Số chữ AI thay đổi: chưa thể lưu" if len(rt)!=len(base) else ""))
+        status.set(f"Thủ công: {len(lt)} chữ | AI: {len(rt)}/{len(base)} mốc | {len(ds)} vùng khác biệt"+(" | Số chữ thay đổi: sẽ cập nhật mốc tại vùng sửa" if len(rt)!=len(base) else ""))
     def changed(event):
         t=event.widget
         if not t.edit_modified(): return
@@ -145,14 +167,15 @@ def open_compare(studio,p):
         else: current.set("")
     def save():
         try:
-            result=corrected_words(base,contents(right))
+            result=corrected_words(base,contents(right),total)
+            estimated=sum(w.get("timing_source")=="estimated_edit" and w.get("needs_review") for w in result)
+            if estimated and not messagebox.askyesno("Kiểm tra timing",f"Có {estimated} chữ dùng mốc ước tính. Lưu lời chính thức và kiểm tra những chữ này trong Timeline?",parent=win): return
             for w in result: w["proofread_asr"]=True
-            # Check unchanged timing before committing.
-            if any((w["start"],w["end"])!=(b["start"],b["end"]) for w,b in zip(result,base)): raise ValueError("Mốc thời gian bị thay đổi.")
+            # Matching words retain their original timing; edited spans are local.
             if dest.exists(): shutil.copyfile(dest,p/("words.reference.before_proofread_"+uuid.uuid4().hex+".json"))
             atomic(saved,{"kind":"txt","text":contents(left)})
             atomic(dest,result)
-            messagebox.showinfo("Đã lưu",f"Đã lưu {len(result)} chữ từ bản AI. Mốc thời gian giữ nguyên; mở Timeline hoặc tạo lại preview.",parent=win)
+            messagebox.showinfo("Đã lưu",f"Đã lưu {len(result)} chữ từ bản AI. Mốc chữ không đổi được giữ lại; kiểm tra chữ có mốc ước tính trong Timeline.",parent=win)
             win.destroy()
         except Exception as e: messagebox.showerror("Lưu lời",str(e),parent=win)
     def reset():
