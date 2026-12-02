@@ -177,7 +177,7 @@ def open_compare(studio,p):
             if old.get("kind")=="txt": manual=old.get("text","")
     except Exception as e:
         messagebox.showerror("Đối chiếu lời",str(e)); return
-    win=tk.Toplevel(studio.root); win.title("Nhập và đối chiếu lời — Karaoke AI Studio"); win.geometry("1200x740"); win.minsize(760,480); win.transient(studio.root); win.grab_set()
+    win=tk.Toplevel(studio.root); win.title("Nhập và đối chiếu lời — Karaoke AI Studio"); win.geometry("1200x740"); win.minsize(760,480); win.transient(studio.root); win.grab_set(); win.configure(bg="#252b30")
     top=ttk.Frame(win,padding=10); top.pack(fill="x")
     ttk.Label(top,text="ĐỐI CHIẾU LỜI BÀI HÁT",font=("Segoe UI",15,"bold")).pack(anchor="w")
     ttk.Label(top,text="Bản bên phải dùng để xuất karaoke. Enter để ngắt câu, giữ nguyên timing. Bôi vàng = khác biệt; sửa, thêm hoặc xóa chữ bên phải; kiểm tra mốc ước tính. Bên trái chỉ là lời tham khảo.",wraplength=1000).pack(anchor="w",pady=5)
@@ -186,9 +186,9 @@ def open_compare(studio,p):
         f=ttk.Frame(pane,padding=5); pane.add(f,weight=1)
         ttk.Label(f,text=title,font=("Segoe UI",11,"bold")).pack(anchor="w",pady=4)
         body=ttk.Frame(f); body.pack(fill="both",expand=True)
-        t=tk.Text(body,wrap="word",undo=True,font=("Segoe UI",13),padx=10,pady=10,bg="#ffffff",fg="#172338",insertbackground="#172338")
+        t=tk.Text(body,wrap="word",undo=True,font=("Segoe UI",13),padx=10,pady=10,bg="#272e34",fg="#e0e5e9",insertbackground="#e0e5e9",selectbackground="#42665c",selectforeground="#f0f2f1",relief="flat",highlightthickness=1,highlightbackground="#58636c",highlightcolor="#91b3a8")
         sb=ttk.Scrollbar(body,command=t.yview); t.configure(yscrollcommand=sb.set); sb.pack(side="right",fill="y"); t.pack(fill="both",expand=True)
-        t.tag_configure("diff",background="#ffe36b",foreground="#172338")
+        t.tag_configure("diff",background="#c7ad58",foreground="#20262a")
         return t
     left=panel("01 / LỜI NHẬP THỦ CÔNG"); right=panel("02 / LỜI AI — BẢN DÙNG CHO KARAOKE")
     left.insert("1.0",manual); right.insert("1.0",format_words(base))
