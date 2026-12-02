@@ -132,7 +132,20 @@ def lyric_groups(words):
         groups[-1].append(item)
     return groups
 
+def section_settings(words,settings):
+    s=dict(settings)
+    anchors=[(float(w["section_previous_end"]),float(w["start"])) for w in words if w.get("section_start_id") and "section_previous_end" in w and float(w["section_previous_end"])<float(w["start"])]
+    if not anchors: return s
+    def overlaps(span):
+        return any(span[0]<b and span[1]>a for a,b in anchors)
+    # Explicit word-linked timing takes precedence over a previous vocal estimate.
+    s["manual_interludes"]=[x for x in s.get("manual_interludes",[]) if not overlaps(x)]+[list(x) for x in anchors]
+    s["_vocal_gaps"]=[x for x in s.get("_vocal_gaps",[]) if not overlaps(x)]
+    if not s.get("interlude"): s["interlude"]=7
+    return s
+
 def lyric_schedule(words,settings):
+    settings=section_settings(words,settings)
     groups=display_groups(playback_words(words,settings),settings)
     # Split even explicit lyric lines at an instrumental gap.
     ranges=interlude_ranges(settings)
@@ -149,7 +162,7 @@ def lyric_schedule(words,settings):
     ends=[round(float(g[-1]["end"])*100) for g in groups]
     shows=[]; breaks=[]
     for i,start in enumerate(starts):
-        restart=i==0 or (settings["interlude"]>0 and start-ends[i-1]>=settings["interlude"]*100) or (i>0 and any(ends[i-1]<=round(lo*100)+1 and start>=round(hi*100)-1 for lo,hi in ranges))
+        restart=i==0 or bool(groups[i][0].get("section_start_id")) or (settings["interlude"]>0 and start-ends[i-1]>=settings["interlude"]*100) or (i>0 and any(ends[i-1]<=round(lo*100)+1 and start>=round(hi*100)-1 for lo,hi in ranges))
         show=max(0,start-max(4,settings["countdown"])*100)
         if i and not restart: show=min(show,starts[i-1])
         if i and restart: show=max(show,ends[i-1])
