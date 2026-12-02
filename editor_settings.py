@@ -2,7 +2,7 @@
 import json, math, os, uuid
 from functools import lru_cache
 from pathlib import Path
-DEFAULT={"mode":"solid","path":"","vertical":False,"countdown":5,"font":"Arial","size":64,"auto_fit":False,"active":"#FFDD00","inactive":"#FFFFFF","x":50,"y":85,"outline":4,"shadow":1,"brightness":100,"interlude":12,"tone":0,"logo_enabled":True,"logo_size":16,"logo_opacity":90,"logo_animated":True,"logo_position":"right"}
+DEFAULT={"mode":"solid","path":"","vertical":False,"countdown":5,"font":"Arial","size":64,"auto_fit":False,"active":"#FFDD00","inactive":"#FFFFFF","x":50,"y":85,"outline":4,"shadow":1,"brightness":100,"interlude":12,"manual_interludes":[],"tone":0,"logo_enabled":True,"logo_size":16,"logo_opacity":90,"logo_animated":True,"logo_position":"right"}
 VIDEO={".mp4",".mov",".mkv",".avi",".webm",".m4v"}
 IMAGE={".jpg",".jpeg",".png",".bmp",".webp"}
 def load_settings(project):
@@ -28,12 +28,18 @@ def load_settings(project):
     for k in ("active","inactive"):
         v=str(s[k])
         if len(v)!=7 or v[0]!="#" or any(c not in "0123456789abcdefABCDEF" for c in v[1:]): raise ValueError("Màu không hợp lệ.")
+    s["manual_interludes"]=[list(x) for x in s["manual_interludes"] if isinstance(x,(list,tuple)) and len(x)==2 and all(isinstance(v,(int,float)) and math.isfinite(v) for v in x) and 0<=x[0]<x[1]] if isinstance(s["manual_interludes"],list) else []
+    vocal=p/"htdemucs"/"source"/"vocals.wav"
+    try:
+        stat=vocal.stat()
+        s["_vocal_gaps"]=vocal_gaps(str(vocal.resolve()),stat.st_mtime_ns,stat.st_size)
+    except (OSError,ValueError): s["_vocal_gaps"]=[]
     return s
 def save_settings(project,s):
     p=Path(project)/"editor_settings.json"
     tmp=p.with_name("settings_"+uuid.uuid4().hex+".tmp")
     try:
-        tmp.write_text(json.dumps(s,ensure_ascii=False,indent=2),encoding="utf-8")
+        tmp.write_text(json.dumps({k:v for k,v in s.items() if k in DEFAULT},ensure_ascii=False,indent=2),encoding="utf-8")
         os.replace(tmp,p)
     finally: tmp.unlink(missing_ok=True)
 def background(project,s):
@@ -55,6 +61,59 @@ def countdown_intervals(start, seconds):
 def ass_color(value):
     return "&H00"+value[5:7]+value[3:5]+value[1:3]+"&"
 
+@lru_cache(maxsize=16)
+def vocal_gaps(path,mtime,size):
+    """Heuristic quiet intervals from separated vocal, not speech recognition."""
+    import wave, audioop
+    try:
+        with wave.open(path,"rb") as f:
+            if f.getsampwidth()!=2: return []
+            step=max(1,round(f.getframerate()*.2))
+            dt=step/f.getframerate(); levels=[]
+            while True:
+                data=f.readframes(step)
+                if not data: break
+                levels.append(audioop.rms(data,2))
+    except (OSError,wave.Error): return []
+    if not levels: return []
+    loud=sorted(levels)[int(.85*(len(levels)-1))]
+    if loud<100: return []
+    threshold=max(35,loud*.045)
+    out=[]; start=None
+    for i,v in enumerate(levels+[threshold+1]):
+        if v<=threshold:
+            if start is None: start=i
+        elif start is not None:
+            if start>0 and i<len(levels) and (i-start)*dt>=3:
+                out.append((round(start*dt,2),round(i*dt,2)))
+            start=None
+    return out
+
+def interlude_ranges(settings):
+    if not settings.get("interlude"): return []
+    spans=[tuple(x) for x in settings.get("manual_interludes",[])]
+    spans.extend((a,b) for a,b in settings.get("_vocal_gaps",[]) if b-a>=settings["interlude"])
+    merged=[]
+    for a,b in sorted(spans):
+        if merged and a<=merged[-1][1]: merged[-1]=(merged[-1][0],max(b,merged[-1][1]))
+        else: merged.append((a,b))
+    return merged
+
+def playback_words(words,settings):
+    """Do not show words inside instrumental gaps; never mutate saved timestamps."""
+    ranges=interlude_ranges(settings)
+    if not ranges: return words
+    out=[]
+    for w in words:
+        a,b=float(w["start"]),float(w["end"])
+        for lo,hi in ranges:
+            if a<hi and b>lo:
+                if a<lo: b=min(b,lo)
+                elif b>hi: a=max(a,hi)
+                else: a=b; break
+        if b>a: out.append(w if (a,b)==(w["start"],w["end"]) else dict(w,start=a,end=b))
+    return out
+
 def lyric_groups(words):
     groups=[]
     for item in words:
@@ -64,18 +123,37 @@ def lyric_groups(words):
     return groups
 
 def lyric_schedule(words,settings):
-    groups=display_groups(words,settings)
+    groups=display_groups(playback_words(words,settings),settings)
+    # Split even explicit lyric lines at an instrumental gap.
+    ranges=interlude_ranges(settings)
+    split=[]
+    for g in groups:
+        row=[]
+        for w in g:
+            if row and (any(row[-1]["end"]<=lo+.01 and w["start"]>=hi-.01 for lo,hi in ranges) or (settings.get("interlude",0)>0 and w["start"]-row[-1]["end"]>=settings["interlude"])):
+                split.append(row); row=[]
+            row.append(w)
+        if row: split.append(row)
+    groups=split
     starts=[round(float(g[0]["start"])*100) for g in groups]
     ends=[round(float(g[-1]["end"])*100) for g in groups]
     shows=[]; breaks=[]
     for i,start in enumerate(starts):
-        restart=i==0 or (settings["interlude"]>0 and start-ends[i-1]>=settings["interlude"]*100)
+        restart=i==0 or (settings["interlude"]>0 and start-ends[i-1]>=settings["interlude"]*100) or (i>0 and any(ends[i-1]<=round(lo*100)+1 and start>=round(hi*100)-1 for lo,hi in ranges))
         show=max(0,start-max(4,settings["countdown"])*100)
         if i and not restart: show=min(show,starts[i-1])
         if i and restart: show=max(show,ends[i-1])
         if i>=2: show=max(show,ends[i-2])
+        # Do not preview a later row across the start of a new section.
+        if i and breaks[-1]: show=max(show,shows[-1])
         shows.append(show); breaks.append(restart)
-    return [(g,starts[i],ends[i],shows[i],max(ends[i],min(ends[i]+400,shows[i+2])) if i+2<len(groups) else ends[i]+200,breaks[i]) for i,g in enumerate(groups)]
+    out=[]
+    for i,g in enumerate(groups):
+        hold=max(ends[i],min(ends[i]+400,shows[i+2])) if i+2<len(groups) else ends[i]+200
+        if i+1<len(groups) and breaks[i+1]: hold=ends[i]
+        elif i+2<len(groups) and breaks[i+2]: hold=min(hold,ends[i+1])
+        out.append((g,starts[i],ends[i],shows[i],hold,breaks[i]))
+    return out
 
 def lyric_gap(settings,font_size):
     return max(22,round(font_size*0.90+2*settings["outline"]+settings["shadow"]))
