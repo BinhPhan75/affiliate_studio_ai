@@ -144,7 +144,7 @@ class Editor(QMainWindow):
         self.words,_=normalize_words(json.loads(raw.read_text(encoding="utf-8-sig")),self.total)
         self.history=[]; self.future=[]; self.dirty=False; self.index=0; self.left=0.; self.span=min(20.,self.total); self.updating=False; self.loop_range=None; self.tap_marks=[]; self.tap_ids=[]; self.export_process=None
         self.peaks=[]; self.vocal_peaks=[]; self.beat_peaks=[]; self.tone_process=None; self.tone_file=None; self.settings=load_settings(self.p); self.video_path=None
-        self.setWindowTitle("Karaoke AI Studio V0.15.12 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
+        self.setWindowTitle("Karaoke AI Studio V0.15.13 — "+self.p.name); self.resize(1200,720); self.setMinimumSize(760,480)
         self.player=QMediaPlayer(self); self.audio=QAudioOutput(self); self.player.setAudioOutput(self.audio)
         self.video=QMediaPlayer(self); self.sink=QVideoSink(self); self.video.setVideoSink(self.sink); self.sink.videoFrameChanged.connect(self.video_frame)
         self.video.errorOccurred.connect(lambda *a:self.statusBar().showMessage("Lỗi video nền: "+self.video.errorString()))
@@ -153,7 +153,7 @@ class Editor(QMainWindow):
         def button(row,text,fn):
             b=QPushButton(text); b.clicked.connect(fn); row.addWidget(b); return b
         button(toolbar,"Lưu lời & timing",self.save); button(toolbar,"Xuất phụ đề",self.export_subtitles); button(toolbar,"Xuất MP4",self.export_video); button(toolbar,"Hoàn tác",self.undo); button(toolbar,"Làm lại",self.redo)
-        button(toolbar,"Thêm đoạn lời",self.insert_lyrics); button(toolbar,"Về chữ đầu",lambda:self.select(0,True)); button(toolbar,"Chữ nghi sai tiếp theo",self.next_bad)
+        button(toolbar,"Thêm đoạn lời",self.insert_lyrics); button(toolbar,"Nhạc dạo",self.mark_interlude); button(toolbar,"Về chữ đầu",lambda:self.select(0,True)); button(toolbar,"Chữ nghi sai tiếp theo",self.next_bad)
         toolbar.addStretch(); button(toolbar,"Toàn màn hình (F11)",self.toggle_fullscreen)
         vertical_split=QSplitter(Qt.Orientation.Vertical); layout.addWidget(vertical_split,1); vertical_split.setChildrenCollapsible(False)
         split=QSplitter(); vertical_split.addWidget(split); split.setChildrenCollapsible(False)
@@ -490,7 +490,7 @@ class Editor(QMainWindow):
         self.settings["manual_interludes"]=self.settings.get("manual_interludes",[])+[[a,b]]
         if not self.settings["interlude"]:
             self.settings["interlude"]=7; self.sync_style_controls()
-        self.dirty=True; self.preview.update()
+        self.dirty=True; self.preview.update(); self.timeline.update()
         self.statusBar().showMessage(f"Đã đánh dấu nhạc dạo {a:.2f}–{b:.2f}s. Lưu lời & timing để áp dụng khi xuất.")
     def clear_interludes(self):
         if QMessageBox.question(self,"Nhạc dạo","Xóa tất cả vùng nhạc dạo đánh dấu thủ công?")!=QMessageBox.StandardButton.Yes: return
