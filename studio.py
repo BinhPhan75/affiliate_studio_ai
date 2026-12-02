@@ -6,6 +6,7 @@ from editor_settings import save_settings, load_settings, background, countdown_
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from lyrics_align import align_text, timed_words
+from alignment_guard import assess, issue_text, recover
 
 ROOT = Path(__file__).resolve().parent / "projects"
 ROOT.mkdir(parents=True, exist_ok=True)
@@ -175,7 +176,7 @@ def youtube_url(value):
 
 class Studio:
     def __init__(self, root):
-        self.root=root; root.title("Karaoke AI Studio — Local V0.15.6"); root.geometry("900x810"); root.minsize(760,650)
+        self.root=root; root.title("Karaoke AI Studio — Local V0.15.7"); root.geometry("900x810"); root.minsize(760,650)
         self.song_name=tk.StringVar(); self.source=tk.StringVar(); self.youtube=tk.StringVar(); self.bg=tk.StringVar(); self.vertical=tk.BooleanVar(); self.rights=tk.BooleanVar(); self.youtube_video=tk.BooleanVar(value=False)
         self.status=tk.StringVar(value="Chọn bài hát có quyền sử dụng.")
         self.project=None; self.lyric_kind="txt"; self.events=queue.Queue(); self.busy=False; self.started=0; self.stage_started=0; self.stage_name=""; self.log_path=None
@@ -202,7 +203,7 @@ class Studio:
         outer=ttk.Frame(root,style="Dash.TFrame",padding=12); outer.pack(fill="both",expand=True)
         header=ttk.Frame(outer,style="Dash.TFrame"); header.pack(fill="x",pady=(0,8))
         ttk.Label(header,text="KARAOKE AI STUDIO",style="Brand.TLabel").pack(side="left")
-        ttk.Label(header,text="LOCAL  •  V0.15.6",style="Dash.TLabel").pack(side="right")
+        ttk.Label(header,text="LOCAL  •  V0.15.7",style="Dash.TLabel").pack(side="right")
         # Footer is allocated before the flexible body: progress never disappears below the viewport.
         footer=ttk.Frame(outer,style="Panel.TFrame",padding=10); footer.pack(side="bottom",fill="x",pady=(8,0))
         self.status_label=ttk.Label(footer,textvariable=self.status,style="Panel.TLabel",wraplength=700); self.status_label.pack(anchor="w",fill="x")
@@ -686,12 +687,37 @@ class Studio:
                 report={"method":selected_method,"opening_status":opening_status,"word_count":len(words),"review_word_indices":warnings,"note":"Cảnh báo heuristic, không phải độ chính xác đo được."}
                 (p/"alignment_report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
                 self.emit(f"Cần kiểm tra {len(warnings)} từ có thời lượng hoặc điểm âm học bất thường.")
+                raw_check=json.loads((p/"words.json").read_text(encoding="utf-8-sig"))
+                quality=assess(words,raw_check)
+                report.update(quality)
+                (p/"alignment_report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+                problem=issue_text(quality)
+                if problem:
+                    (p/"words.reference.rejected.json").write_text(json.dumps(words,ensure_ascii=False,indent=2),encoding="utf-8")
+                    raise ValueError(problem+"\nKhông ghi đè lời cũ. Bổ sung đoạn lặp hoặc chọn Khôi phục theo AI gốc.")
                 dest=p/"words.reference.json"
                 if dest.exists(): shutil.copyfile(dest,p/"words.reference.backup.json")
                 dest.write_text(json.dumps(words,ensure_ascii=False,indent=2),encoding="utf-8")
                 saved.write_text(json.dumps({"kind":fmt,"text":text},ensure_ascii=False,indent=2),encoding="utf-8")
                 self.emit(f"Đã lưu {len(words)} từ chuẩn. Render sẽ ưu tiên lời chuẩn; words.json gốc giữ nguyên.")
             self.task(work)
+        def recover_current():
+            if not messagebox.askyesno("Khôi phục lời", "Dùng toàn bộ timestamp AI gốc và giữ các chữ chuẩn khớp chắc chắn. Phần còn lại cần nghe và sửa. Giữ bản sao lời cũ. Tiếp tục?",parent=win): return
+            try:
+                raw=json.loads((p/"words.json").read_text(encoding="utf-8-sig"))
+                dest=p/"words.reference.json"
+                candidate=p/"words.reference.rejected.json"
+                if dest.exists(): ref=json.loads(dest.read_text(encoding="utf-8-sig"))
+                elif candidate.exists(): ref=json.loads(candidate.read_text(encoding="utf-8-sig"))
+                else: ref=[{"word":w} for w,_ in __import__("lyrics_align").tokens(editor.get("1.0","end-1c"))]
+                result,_=normalize_words(recover(ref,raw),duration(p/"beat.wav"))
+                if dest.exists(): shutil.copyfile(dest,p/("words.reference.before_recovery_"+uuid.uuid4().hex+".json"))
+                tmp=dest.with_suffix(".recovery.tmp")
+                tmp.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
+                os.replace(tmp,dest)
+                messagebox.showinfo("Khôi phục",f"Đã khôi phục {len(result)} chữ theo AI. Cần kiểm tra lời trong Timeline.",parent=win)
+                win.destroy()
+            except Exception as e: messagebox.showerror("Khôi phục",str(e),parent=win)
         def reset():
             if not messagebox.askyesno("Lời AI","Bỏ chọn lời chuẩn và quay về lời AI gốc?",parent=win): return
             (p/"words.reference.json").unlink(missing_ok=True)
@@ -703,6 +729,7 @@ class Studio:
         tools=ttk.Frame(win); tools.pack(fill="x",padx=12,pady=4)
         ttk.Button(tools,text="AI nghe lại bản thu (VietLyrics)",command=recognize).pack(side="left")
         ttk.Button(tools,text="Đối chiếu lời",command=compare).pack(side="left",padx=8)
+        ttk.Button(tools,text="Khôi phục theo AI gốc",command=recover_current).pack(side="left",padx=8)
         ttk.Button(tools,text="Nghe nhạc gốc",command=self.listen_original).pack(side="left")
     def open_timeline(self):
         if self.busy or not self.project or not self.rights.get():
@@ -875,6 +902,9 @@ class Studio:
             self.stage("Kiểm tra và chuẩn hóa timestamp")
             total=duration(p/"beat.wav")
             words,changed=normalize_words(words,total)
+            if lyric_path.name=="words.reference.json":
+                problem=issue_text(assess(words,json.loads((p/"words.json").read_text(encoding="utf-8-sig"))))
+                if problem: raise ValueError(problem+"\nMở Nhập/chỉnh lời và chọn Khôi phục theo AI gốc hoặc bổ sung lời thiếu.")
             (p/"words.normalized.json").write_text(json.dumps(words,ensure_ascii=False,indent=2),encoding="utf-8")
             self.emit(f"Đã chuẩn hóa {changed}/{len(words)} từ; giữ nguyên words.json gốc.")
             make_ass(words,p/"lyrics.ass",vertical,settings)
