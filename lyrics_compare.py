@@ -73,7 +73,7 @@ def open_compare(studio,p):
     top=ttk.Frame(win,padding=10); top.pack(fill="x")
     ttk.Label(top,text="ĐỐI CHIẾU LỜI BÀI HÁT",font=("Segoe UI",15,"bold")).pack(anchor="w")
     ttk.Label(top,text="Bản bên phải dùng để xuất karaoke. Bôi vàng = khác biệt; sửa từng chữ bên phải để giữ mốc nhạc. Bên trái chỉ là lời tham khảo.",wraplength=1000).pack(anchor="w",pady=5)
-    pane=ttk.Panedwindow(win,orient="horizontal"); pane.pack(fill="both",expand=True,padx=10)
+    pane=ttk.Panedwindow(win,orient="horizontal")
     def panel(title):
         f=ttk.Frame(pane,padding=5); pane.add(f,weight=1)
         ttk.Label(f,text=title,font=("Segoe UI",11,"bold")).pack(anchor="w",pady=4)
@@ -85,7 +85,7 @@ def open_compare(studio,p):
     left=panel("01 / LỜI NHẬP THỦ CÔNG"); right=panel("02 / LỜI AI — BẢN DÙNG CHO KARAOKE")
     left.insert("1.0",manual); right.insert("1.0",format_words(base))
     left.edit_reset(); right.edit_reset()
-    status=tk.StringVar(); current=tk.StringVar(); bar=ttk.Frame(win,padding=10); bar.pack(fill="x")
+    status=tk.StringVar(); current=tk.StringVar(); bar=ttk.Frame(win,padding=10); bar.pack(side="bottom",fill="x")
     ttk.Label(bar,textvariable=status,wraplength=1000).pack(anchor="w")
     ttk.Label(bar,textvariable=current).pack(anchor="w")
     actions=ttk.Frame(bar); actions.pack(fill="x",pady=6)
@@ -163,5 +163,8 @@ def open_compare(studio,p):
     right.bind("<ButtonRelease-1>",show_time); right.bind("<KeyRelease>",show_time)
     for label,fn in [("Nhập TXT",import_text),("Khác biệt tiếp theo",next_diff),("Chép vùng tương ứng →",copy_diff),("Nghe nhạc gốc",studio.listen_original),("Lấy lại AI gốc",reset)]:
         ttk.Button(actions,text=label,command=fn).pack(side="left",padx=3)
-    ttk.Button(actions,text="Lưu bản AI dùng karaoke",command=save).pack(side="right",padx=3)
+    ttk.Button(top,text="LƯU LỜI CHÍNH THỨC",command=save).pack(anchor="e",pady=(0,5))
+    ttk.Button(actions,text="Lưu lời chính thức",command=save).pack(side="right",padx=3)
+    win.bind("<Control-s>",lambda event: save())
+    pane.pack(fill="both",expand=True,padx=10)
     refresh()
